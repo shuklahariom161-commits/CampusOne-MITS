@@ -1,0 +1,597 @@
+package com.example.viewmodel
+
+import android.util.Log
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.AccountType
+import com.example.data.AnnouncementKind
+import com.example.data.AppNotification
+import com.example.data.BlockedUser
+import com.example.data.CampusGroup
+import com.example.data.CampusRepository
+import com.example.data.CampusStatus
+import com.example.data.ChatMessage
+import com.example.data.CollegeCatalog
+import com.example.data.CollegeInfo
+import com.example.data.ConnectionPrivacy
+import com.example.data.ConnectionRequest
+import com.example.data.ConnectionStatus
+import com.example.data.Conversation
+import com.example.data.DirectoryProfile
+import com.example.data.GroupJoinPolicy
+import com.example.data.GroupMessage
+import com.example.data.GroupPrivacy
+import com.example.data.LinkedDevice
+import com.example.data.MessageType
+import com.example.data.MessagingAndFeedRepository
+import com.example.data.ModerationReport
+import com.example.data.OnlineVisibility
+import com.example.data.ProfileVisibility
+import com.example.data.ReportStatus
+import com.example.data.StatusAudience
+import com.example.data.StatusMediaType
+import com.example.data.StatusView
+import com.example.data.UserAccount
+import com.example.data.VerificationStatus
+import com.example.data.AuditLog
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class CampusViewModel(
+    private val campusRepo: CampusRepository,
+    private val feedRepo: MessagingAndFeedRepository,
+    val currentUserId: String
+) : ViewModel() {
+
+    private fun <T> Flow<T>.toUiStateFlow(initial: UiState<T> = UiState.Loading): StateFlow<UiState<T>> =
+        map<T, UiState<T>> { UiState.Success(it) }
+            .catch { error ->
+                val firestoreError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (firestoreError == null && error is CancellationException) throw error
+                val rootError = firestoreError ?: error
+                Log.w(TAG, "Stream error", rootError)
+                emit(UiState.Error(rootError.message ?: "Unable to sync data"))
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = initial
+            )
+
+    private val _toastMessage = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val toastMessage = _toastMessage.asSharedFlow()
+
+    private val _activeConversationId = MutableStateFlow<String?>(null)
+    val activeConversationId: StateFlow<String?> = _activeConversationId.asStateFlow()
+
+    private val _activeGroupId = MutableStateFlow<String?>(null)
+    val activeGroupId: StateFlow<String?> = _activeGroupId.asStateFlow()
+
+    private val _activeStatusId = MutableStateFlow<String?>(null)
+    val activeStatusId: StateFlow<String?> = _activeStatusId.asStateFlow()
+
+    private val _darkThemeOverride = MutableStateFlow<Boolean?>(null)
+    val darkThemeOverride: StateFlow<Boolean?> = _darkThemeOverride.asStateFlow()
+
+    val myAccountState: StateFlow<UiState<UserAccount?>> =
+        campusRepo.observeMyAccount(currentUserId).toUiStateFlow()
+
+    val collegesState: StateFlow<UiState<List<CollegeInfo>>> =
+        campusRepo.observeColleges(currentUserId)
+            .toUiStateFlow(UiState.Success(CollegeCatalog.defaultColleges))
+
+    private val myCollegeIdFlow: Flow<String> = myAccountState
+        .map { (it as? UiState.Success)?.data?.collegeId.orEmpty() }
+        .distinctUntilChanged()
+
+    val directoryState: StateFlow<UiState<List<DirectoryProfile>>> =
+        myCollegeIdFlow
+            .flatMapLatest { collegeId ->
+                if (collegeId.isBlank()) flowOf(emptyList())
+                else campusRepo.observeDirectoryProfiles(currentUserId, collegeId)
+            }
+            .toUiStateFlow(UiState.Success(emptyList()))
+
+    val connectionsState: StateFlow<UiState<List<ConnectionRequest>>> =
+        campusRepo.observeConnectionsAndRequests(currentUserId)
+            .toUiStateFlow(UiState.Success(emptyList()))
+
+    val blockedUsersState: StateFlow<UiState<List<BlockedUser>>> =
+        campusRepo.observeBlockedUsers(currentUserId)
+            .toUiStateFlow(UiState.Success(emptyList()))
+
+    val devicesState: StateFlow<UiState<List<LinkedDevice>>> =
+        campusRepo.observeDevices(currentUserId)
+            .toUiStateFlow(UiState.Success(emptyList()))
+
+    val notificationsState: StateFlow<UiState<List<AppNotification>>> =
+        campusRepo.observeNotifications(currentUserId)
+            .toUiStateFlow(UiState.Success(emptyList()))
+
+    val conversationsState: StateFlow<UiState<List<Conversation>>> =
+        feedRepo.observeConversations(currentUserId)
+            .toUiStateFlow(UiState.Success(emptyList()))
+
+    val activeMessagesState: StateFlow<UiState<List<ChatMessage>>> =
+        _activeConversationId
+            .flatMapLatest { convId ->
+                if (convId.isNullOrBlank()) flowOf(emptyList())
+                else feedRepo.observeMessages(currentUserId, convId)
+            }
+            .toUiStateFlow(UiState.Success(emptyList()))
+
+    val statusesState: StateFlow<UiState<List<CampusStatus>>> =
+        myCollegeIdFlow
+            .flatMapLatest { collegeId ->
+                if (collegeId.isBlank()) flowOf(emptyList())
+                else feedRepo.observeStatuses(currentUserId, collegeId)
+            }
+            .toUiStateFlow(UiState.Success(emptyList()))
+
+    val activeStatusViewsState: StateFlow<UiState<List<StatusView>>> =
+        _activeStatusId
+            .flatMapLatest { statusId ->
+                if (statusId.isNullOrBlank()) flowOf(emptyList())
+                else feedRepo.observeStatusViews(currentUserId, statusId)
+            }
+            .toUiStateFlow(UiState.Success(emptyList()))
+
+    val groupsState: StateFlow<UiState<List<CampusGroup>>> =
+        myCollegeIdFlow
+            .flatMapLatest { collegeId ->
+                if (collegeId.isBlank()) flowOf(emptyList())
+                else feedRepo.observeGroups(currentUserId, collegeId)
+            }
+            .toUiStateFlow(UiState.Success(emptyList()))
+
+    val activeGroupMessagesState: StateFlow<UiState<List<GroupMessage>>> =
+        _activeGroupId
+            .flatMapLatest { groupId ->
+                if (groupId.isNullOrBlank()) flowOf(emptyList())
+                else feedRepo.observeGroupMessages(currentUserId, groupId)
+            }
+            .toUiStateFlow(UiState.Success(emptyList()))
+
+    val isCurrentUserAdmin: Boolean
+        get() {
+            val email = Firebase.auth.currentUser?.email ?: ""
+            val accountRole = (myAccountState.value as? UiState.Success)?.data?.role
+            return email.equals("livewithhariom@gmail.com", ignoreCase = true) || accountRole == "ADMIN"
+        }
+
+    val adminUsersState: StateFlow<UiState<List<UserAccount>>> =
+        myAccountState
+            .flatMapLatest { accState ->
+                val acc = (accState as? UiState.Success)?.data
+                if (acc != null && isCurrentUserAdmin) campusRepo.observeAllUsersForAdmin(currentUserId)
+                else flowOf(emptyList())
+            }
+            .toUiStateFlow(UiState.Success(emptyList()))
+
+    val adminReportsState: StateFlow<UiState<List<ModerationReport>>> =
+        myAccountState
+            .flatMapLatest { accState ->
+                val acc = (accState as? UiState.Success)?.data
+                if (acc != null && isCurrentUserAdmin) campusRepo.observeAdminReports(currentUserId)
+                else campusRepo.observeMyReports(currentUserId)
+            }
+            .toUiStateFlow(UiState.Success(emptyList()))
+
+    val auditLogsState: StateFlow<UiState<List<AuditLog>>> =
+        myAccountState
+            .flatMapLatest { accState ->
+                val acc = (accState as? UiState.Success)?.data
+                if (acc != null && isCurrentUserAdmin) campusRepo.observeAuditLogs(currentUserId)
+                else flowOf(emptyList())
+            }
+            .toUiStateFlow(UiState.Success(emptyList()))
+
+    fun toggleDarkTheme(isCurrentlyDark: Boolean) {
+        _darkThemeOverride.value = !isCurrentlyDark
+    }
+
+    fun selectConversation(conversationId: String?) {
+        _activeConversationId.value = conversationId
+    }
+
+    fun selectGroup(groupId: String?) {
+        _activeGroupId.value = groupId
+    }
+
+    fun selectStatusForViewers(statusId: String?) {
+        _activeStatusId.value = statusId
+    }
+
+    private fun emitResultToast(result: Result<*>, successMessage: String? = null) {
+        result.fold(
+            onSuccess = {
+                if (!successMessage.isNullOrBlank()) _toastMessage.tryEmit(successMessage)
+            },
+            onFailure = { e ->
+                _toastMessage.tryEmit(e.localizedMessage ?: "Action failed")
+            }
+        )
+    }
+
+    fun showMessage(msg: String) {
+        _toastMessage.tryEmit(msg)
+    }
+
+    fun completeOnboarding(
+        username: String,
+        realName: String,
+        collegeEmail: String,
+        collegeEmailVerified: Boolean,
+        accountType: AccountType,
+        college: CollegeInfo,
+        branch: String,
+        department: String,
+        semester: String,
+        enrollmentNumber: String,
+        facultyDesignation: String,
+        onDone: (Result<Unit>) -> Unit
+    ) {
+        viewModelScope.launch {
+            val res = campusRepo.completeRegistration(
+                username = username,
+                realName = realName,
+                collegeEmail = collegeEmail,
+                collegeEmailVerified = collegeEmailVerified,
+                accountType = accountType,
+                college = college,
+                branch = branch,
+                department = department,
+                semester = semester,
+                enrollmentNumber = enrollmentNumber,
+                facultyDesignation = facultyDesignation
+            )
+            emitResultToast(res, "Welcome to CampusOne!")
+            onDone(res)
+        }
+    }
+
+    fun updateProfile(newUsername: String, bio: String, showRealName: Boolean, avatarBase64: String?) {
+        val acc = (myAccountState.value as? UiState.Success)?.data ?: return
+        viewModelScope.launch {
+            emitResultToast(
+                campusRepo.updateProfile(acc, newUsername, bio, showRealName, avatarBase64),
+                "Profile updated"
+            )
+        }
+    }
+
+    fun updatePrivacyAndNotifications(
+        onlineVisibility: OnlineVisibility,
+        readReceiptsEnabled: Boolean,
+        profileVisibility: ProfileVisibility,
+        connectionPrivacy: ConnectionPrivacy,
+        statusPrivacy: StatusAudience,
+        notifyDm: Boolean,
+        notifyGroups: Boolean,
+        notifyStatuses: Boolean,
+        notifyConnections: Boolean,
+        notifyAnnouncements: Boolean,
+        notifyPreviews: Boolean
+    ) {
+        viewModelScope.launch {
+            emitResultToast(
+                campusRepo.updatePrivacyAndNotifications(
+                    onlineVisibility, readReceiptsEnabled, profileVisibility,
+                    connectionPrivacy, statusPrivacy, notifyDm, notifyGroups,
+                    notifyStatuses, notifyConnections, notifyAnnouncements, notifyPreviews
+                ),
+                "Preferences saved"
+            )
+        }
+    }
+
+    fun sendConnectionRequest(target: DirectoryProfile) {
+        val acc = (myAccountState.value as? UiState.Success)?.data ?: return
+        viewModelScope.launch {
+            emitResultToast(
+                campusRepo.sendConnectionRequest(acc, target),
+                "Request sent to @${target.username}"
+            )
+        }
+    }
+
+    fun respondConnectionRequest(request: ConnectionRequest, status: ConnectionStatus) {
+        val acc = (myAccountState.value as? UiState.Success)?.data ?: return
+        viewModelScope.launch {
+            val msg = when (status) {
+                ConnectionStatus.ACCEPTED -> "Connected with @${request.fromUsername}"
+                ConnectionStatus.REJECTED -> "Request declined"
+                ConnectionStatus.CANCELLED -> "Request cancelled"
+                ConnectionStatus.PENDING -> null
+            }
+            emitResultToast(campusRepo.respondToConnectionRequest(request, status, acc), msg)
+        }
+    }
+
+    fun removeConnection(requestId: String) {
+        viewModelScope.launch {
+            emitResultToast(campusRepo.removeConnection(requestId), "Connection removed")
+        }
+    }
+
+    fun blockUser(targetUid: String, targetUsername: String) {
+        viewModelScope.launch {
+            emitResultToast(campusRepo.blockUser(targetUid, targetUsername), "Blocked @$targetUsername")
+        }
+    }
+
+    fun unblockUser(blockedUid: String) {
+        viewModelScope.launch {
+            emitResultToast(campusRepo.unblockUser(blockedUid), "User unblocked")
+        }
+    }
+
+    fun startChatWith(peer: DirectoryProfile, onOpened: (String) -> Unit = {}) {
+        val acc = (myAccountState.value as? UiState.Success)?.data ?: return
+        viewModelScope.launch {
+            val res = feedRepo.openOrCreateConversation(acc, peer)
+            res.fold(
+                onSuccess = { convId ->
+                    _activeConversationId.value = convId
+                    onOpened(convId)
+                },
+                onFailure = { emitResultToast(res) }
+            )
+        }
+    }
+
+    fun sendChatMessage(
+        conversation: Conversation,
+        text: String,
+        messageType: MessageType = MessageType.TEXT,
+        attachmentName: String? = null,
+        attachmentMime: String? = null,
+        mediaBase64: String? = null,
+        replyTo: ChatMessage? = null
+    ) {
+        val acc = (myAccountState.value as? UiState.Success)?.data ?: return
+        viewModelScope.launch {
+            emitResultToast(
+                feedRepo.sendMessage(conversation, acc, text, messageType, attachmentName, attachmentMime, mediaBase64, replyTo)
+            )
+        }
+    }
+
+    fun markConversationRead(conversation: Conversation, messages: List<ChatMessage>) {
+        viewModelScope.launch {
+            feedRepo.markConversationRead(conversation, messages)
+        }
+    }
+
+    fun setTyping(conversation: Conversation, isTyping: Boolean) {
+        viewModelScope.launch {
+            feedRepo.setTyping(conversation, isTyping)
+        }
+    }
+
+    fun toggleMessageReaction(conversationId: String, message: ChatMessage, emoji: String) {
+        viewModelScope.launch {
+            emitResultToast(feedRepo.toggleMessageReaction(conversationId, message, emoji))
+        }
+    }
+
+    fun editMessage(conversationId: String, message: ChatMessage, newText: String) {
+        viewModelScope.launch {
+            emitResultToast(feedRepo.editMessage(conversationId, message, newText), "Message edited")
+        }
+    }
+
+    fun deleteMessage(conversationId: String, message: ChatMessage, forEveryone: Boolean) {
+        viewModelScope.launch {
+            emitResultToast(feedRepo.deleteMessage(conversationId, message, forEveryone), "Message deleted")
+        }
+    }
+
+    fun updateConversationPreference(
+        conversation: Conversation,
+        togglePin: Boolean = false,
+        toggleArchive: Boolean = false,
+        toggleMute: Boolean = false,
+        deleteForMe: Boolean = false
+    ) {
+        viewModelScope.launch {
+            val res = feedRepo.updateConversationPreference(conversation, togglePin, toggleArchive, toggleMute, deleteForMe)
+            if (deleteForMe && _activeConversationId.value == conversation.id) {
+                _activeConversationId.value = null
+            }
+            emitResultToast(res)
+        }
+    }
+
+    fun postStatus(
+        text: String,
+        audience: StatusAudience,
+        announcementKind: AnnouncementKind,
+        mediaType: StatusMediaType,
+        backgroundColorHex: String,
+        mediaBase64: String?
+    ) {
+        val acc = (myAccountState.value as? UiState.Success)?.data ?: return
+        viewModelScope.launch {
+            emitResultToast(
+                feedRepo.postStatus(acc, text, audience, announcementKind, mediaType, backgroundColorHex, mediaBase64),
+                "Status posted (visible 24h)"
+            )
+        }
+    }
+
+    fun recordStatusView(status: CampusStatus, reactionEmoji: String? = null) {
+        val acc = (myAccountState.value as? UiState.Success)?.data ?: return
+        viewModelScope.launch {
+            feedRepo.recordStatusView(status, acc, reactionEmoji)
+        }
+    }
+
+    fun deleteStatus(statusId: String) {
+        viewModelScope.launch {
+            emitResultToast(feedRepo.deleteStatus(statusId), "Status deleted")
+        }
+    }
+
+    fun createGroup(
+        name: String,
+        description: String,
+        category: String,
+        branchRestriction: String,
+        departmentRestriction: String,
+        semesterRestriction: String,
+        subject: String,
+        privacy: GroupPrivacy,
+        joinPolicy: GroupJoinPolicy,
+        onCreated: (String) -> Unit = {}
+    ) {
+        val acc = (myAccountState.value as? UiState.Success)?.data ?: return
+        viewModelScope.launch {
+            val res = feedRepo.createGroup(
+                acc, name, description, category, branchRestriction,
+                departmentRestriction, semesterRestriction, subject, privacy, joinPolicy
+            )
+            res.fold(
+                onSuccess = { gid ->
+                    _toastMessage.tryEmit("Group \"$name\" created")
+                    onCreated(gid)
+                },
+                onFailure = { emitResultToast(res) }
+            )
+        }
+    }
+
+    fun joinPublicGroup(group: CampusGroup) {
+        viewModelScope.launch {
+            emitResultToast(feedRepo.joinPublicGroup(group), "Joined ${group.name}")
+        }
+    }
+
+    fun requestJoinGroup(group: CampusGroup, cancel: Boolean = false) {
+        val acc = (myAccountState.value as? UiState.Success)?.data ?: return
+        viewModelScope.launch {
+            emitResultToast(
+                feedRepo.requestJoinGroup(group, acc, cancel),
+                if (cancel) "Request cancelled" else "Join request sent"
+            )
+        }
+    }
+
+    fun reviewGroupJoinRequest(group: CampusGroup, applicantUid: String, approve: Boolean) {
+        val acc = (myAccountState.value as? UiState.Success)?.data ?: return
+        viewModelScope.launch {
+            emitResultToast(
+                feedRepo.reviewGroupJoinRequest(group, applicantUid, approve, acc),
+                if (approve) "Member approved" else "Request declined"
+            )
+        }
+    }
+
+    fun updateGroupMembership(group: CampusGroup, targetUid: String, remove: Boolean = false, toggleAdmin: Boolean = false) {
+        viewModelScope.launch {
+            emitResultToast(feedRepo.updateGroupMembership(group, targetUid, remove, toggleAdmin))
+        }
+    }
+
+    fun sendGroupMessage(
+        group: CampusGroup,
+        text: String,
+        messageType: MessageType = MessageType.TEXT,
+        attachmentName: String? = null,
+        mediaBase64: String? = null,
+        replyTo: GroupMessage? = null
+    ) {
+        val acc = (myAccountState.value as? UiState.Success)?.data ?: return
+        viewModelScope.launch {
+            emitResultToast(feedRepo.sendGroupMessage(group, acc, text, messageType, attachmentName, mediaBase64, replyTo))
+        }
+    }
+
+    fun toggleGroupReaction(groupId: String, message: GroupMessage, emoji: String) {
+        viewModelScope.launch {
+            emitResultToast(feedRepo.toggleGroupReaction(groupId, message, emoji))
+        }
+    }
+
+    fun revokeDevice(deviceId: String) {
+        viewModelScope.launch {
+            emitResultToast(campusRepo.revokeDevice(deviceId), "Device session revoked")
+        }
+    }
+
+    fun markNotificationRead(notificationId: String) {
+        viewModelScope.launch {
+            campusRepo.markNotificationRead(notificationId)
+        }
+    }
+
+    fun markAllNotificationsRead(list: List<AppNotification>) {
+        viewModelScope.launch {
+            emitResultToast(campusRepo.markAllNotificationsRead(list), "All notifications marked read")
+        }
+    }
+
+    fun submitReport(targetType: String, targetId: String, targetLabel: String, reason: String, details: String) {
+        val acc = (myAccountState.value as? UiState.Success)?.data ?: return
+        viewModelScope.launch {
+            emitResultToast(
+                campusRepo.submitReport(acc.username, targetType, targetId, targetLabel, reason, details),
+                "Report submitted for moderation"
+            )
+        }
+    }
+
+    fun adminVerifyUser(targetUid: String, status: VerificationStatus, suspended: Boolean) {
+        viewModelScope.launch {
+            emitResultToast(
+                campusRepo.adminUpdateUserVerificationOrSuspension(targetUid, status, suspended),
+                "Account updated"
+            )
+        }
+    }
+
+    fun adminResolveReport(reportId: String, status: ReportStatus) {
+        viewModelScope.launch {
+            emitResultToast(campusRepo.adminResolveReport(reportId, status), "Report ${status.name.lowercase()}")
+        }
+    }
+
+    fun adminAddCollege(name: String, shortName: String, domain: String, branch: String) {
+        viewModelScope.launch {
+            emitResultToast(campusRepo.adminAddCollege(name, shortName, domain, branch), "College added")
+        }
+    }
+
+    fun deleteAccount(onDeleted: () -> Unit) {
+        viewModelScope.launch {
+            val res = campusRepo.deleteMyAccountData()
+            emitResultToast(res, "Account data removed")
+            if (res.isSuccess) onDeleted()
+        }
+    }
+
+    private companion object {
+        const val TAG = "CampusViewModel"
+        const val STOP_TIMEOUT_MILLIS = 5000L
+    }
+}

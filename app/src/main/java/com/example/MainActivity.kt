@@ -1,0 +1,501 @@
+package com.example
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.data.CampusRepository
+import com.example.data.MessagingAndFeedRepository
+import com.example.data.UserAccount
+import com.example.data.attemptAutoSignIn
+import com.example.data.authStateFlow
+import com.example.data.signOutUser
+import com.example.ui.components.CampusLogoMark
+import com.example.ui.components.EmptyStateView
+import com.example.ui.components.ErrorStateCard
+import com.example.ui.components.LoadingSkeletonList
+import com.example.ui.screens.AdminModerationSheet
+import com.example.ui.screens.AuthScreen
+import com.example.ui.screens.ChatTabScreen
+import com.example.ui.screens.GroupsTabScreen
+import com.example.ui.screens.NotificationsSheet
+import com.example.ui.screens.OnboardingScreen
+import com.example.ui.screens.UpdatesTabScreen
+import com.example.ui.screens.YouProfileScreen
+import com.example.ui.theme.CampusOneTheme
+import com.example.viewmodel.CampusViewModel
+import com.example.viewmodel.UiState
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FirebaseFirestore
+
+private enum class CampusTab(val label: String, val icon: ImageVector, val testTag: String) {
+    CHAT("Chat", Icons.AutoMirrored.Filled.Chat, "nav_tab_chat"),
+    UPDATES("Updates", Icons.Default.NotificationsActive, "nav_tab_updates"),
+    GROUPS("Groups", Icons.Default.Groups, "nav_tab_groups"),
+    YOU("You", Icons.Default.Person, "nav_tab_you")
+}
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            val context = LocalContext.current
+            val scope = rememberCoroutineScope()
+            val credentialManager = remember(context) { CredentialManager.create(context) }
+            val currentUser by Firebase.auth.authStateFlow()
+                .collectAsStateWithLifecycle(initialValue = Firebase.auth.currentUser)
+
+            LaunchedEffect(Unit) {
+                if (Firebase.auth.currentUser == null) {
+                    attemptAutoSignIn(
+                        context = context,
+                        credentialManager = credentialManager,
+                        onAuthSuccess = {},
+                        onUnauthenticated = {},
+                        scope = scope
+                    )
+                }
+            }
+
+            val user = currentUser
+            if (user == null) {
+                CampusOneTheme {
+                    AuthScreen(onAuthSuccess = {})
+                }
+            } else {
+                key(user.uid) {
+                    val vm: CampusViewModel = viewModel(
+                        key = user.uid,
+                        factory = viewModelFactory {
+                            initializer {
+                                val db = FirebaseFirestore.getInstance(
+                                    context.applicationContext.getString(R.string.firestore_database_id)
+                                )
+                                val campusRepo = CampusRepository(db)
+                                val feedRepo = MessagingAndFeedRepository(db, campusRepo)
+                                CampusViewModel(campusRepo, feedRepo, user.uid)
+                            }
+                        }
+                    )
+                    val darkThemeOverride by vm.darkThemeOverride.collectAsStateWithLifecycle()
+                    val useDark = darkThemeOverride ?: isSystemInDarkTheme()
+
+                    CampusOneTheme(darkTheme = useDark) {
+                        AuthenticatedRoot(
+                            vm = vm,
+                            onSignOut = {
+                                signOutUser(
+                                    credentialManager = credentialManager,
+                                    scope = scope
+                                )
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AuthenticatedRoot(
+    vm: CampusViewModel,
+    onSignOut: () -> Unit
+) {
+    val myAccountState by vm.myAccountState.collectAsStateWithLifecycle()
+    val collegesState by vm.collegesState.collectAsStateWithLifecycle()
+
+    when (val accountState = myAccountState) {
+        is UiState.Loading -> {
+            Scaffold { innerPadding ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    CampusLogoMark(size = 56.dp)
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Text("Syncing CampusOne...", style = MaterialTheme.typography.titleMedium)
+                    Spacer(modifier = Modifier.height(16.dp))
+                    LoadingSkeletonList(count = 3)
+                }
+            }
+        }
+
+        is UiState.Error -> {
+            Scaffold { innerPadding ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .widthIn(max = 460.dp)
+                            .padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        ErrorStateCard(message = accountState.message)
+                        OutlinedButton(onClick = onSignOut) {
+                            Text("Sign Out")
+                        }
+                    }
+                }
+            }
+        }
+
+        is UiState.Success -> {
+            val account = accountState.data
+            if (account == null) {
+                val colleges = (collegesState as? UiState.Success)?.data.orEmpty()
+                OnboardingScreen(
+                    colleges = colleges,
+                    onSubmit = { username, realName, collegeEmail, collegeEmailVerified, accountType, college, branch, department, semester, enrollment, designation, onDone ->
+                        vm.completeOnboarding(
+                            username = username,
+                            realName = realName,
+                            collegeEmail = collegeEmail,
+                            collegeEmailVerified = collegeEmailVerified,
+                            accountType = accountType,
+                            college = college,
+                            branch = branch,
+                            department = department,
+                            semester = semester,
+                            enrollmentNumber = enrollment,
+                            facultyDesignation = designation,
+                            onDone = onDone
+                        )
+                    },
+                    onSignOut = onSignOut
+                )
+            } else if (account.accountSuspended) {
+                Scaffold { innerPadding ->
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(innerPadding),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .widthIn(max = 460.dp)
+                                .padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            EmptyStateView(
+                                icon = Icons.Default.Block,
+                                title = "Account Suspended",
+                                subtitle = "Your CampusOne access has been paused by campus administration.",
+                                actionLabel = "Sign Out",
+                                onAction = onSignOut
+                            )
+                        }
+                    }
+                }
+            } else {
+                MainAppShell(
+                    me = account,
+                    vm = vm,
+                    onSignOut = onSignOut
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MainAppShell(
+    me: UserAccount,
+    vm: CampusViewModel,
+    onSignOut: () -> Unit
+) {
+    var currentTab by rememberSaveable { mutableStateOf(CampusTab.CHAT) }
+    var showNotifications by remember { mutableStateOf(false) }
+    var showAdminPanel by remember { mutableStateOf(false) }
+
+    val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(vm) {
+        vm.toastMessage.collect { msg ->
+            snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    val conversationsState by vm.conversationsState.collectAsStateWithLifecycle()
+    val activeConversationId by vm.activeConversationId.collectAsStateWithLifecycle()
+    val activeMessagesState by vm.activeMessagesState.collectAsStateWithLifecycle()
+    val directoryState by vm.directoryState.collectAsStateWithLifecycle()
+    val connectionsState by vm.connectionsState.collectAsStateWithLifecycle()
+    val blockedUsersState by vm.blockedUsersState.collectAsStateWithLifecycle()
+    val notificationsState by vm.notificationsState.collectAsStateWithLifecycle()
+    val statusesState by vm.statusesState.collectAsStateWithLifecycle()
+    val activeStatusViewsState by vm.activeStatusViewsState.collectAsStateWithLifecycle()
+    val groupsState by vm.groupsState.collectAsStateWithLifecycle()
+    val activeGroupId by vm.activeGroupId.collectAsStateWithLifecycle()
+    val activeGroupMessagesState by vm.activeGroupMessagesState.collectAsStateWithLifecycle()
+    val devicesState by vm.devicesState.collectAsStateWithLifecycle()
+    val darkThemeOverride by vm.darkThemeOverride.collectAsStateWithLifecycle()
+
+    val adminUsersState by vm.adminUsersState.collectAsStateWithLifecycle()
+    val adminReportsState by vm.adminReportsState.collectAsStateWithLifecycle()
+    val collegesState by vm.collegesState.collectAsStateWithLifecycle()
+    val auditLogsState by vm.auditLogsState.collectAsStateWithLifecycle()
+
+    val directory = (directoryState as? UiState.Success)?.data.orEmpty()
+    val connections = (connectionsState as? UiState.Success)?.data.orEmpty()
+    val blockedUsers = (blockedUsersState as? UiState.Success)?.data.orEmpty()
+    val notifications = (notificationsState as? UiState.Success)?.data.orEmpty()
+    val unreadNotifCount = remember(notifications) { notifications.count { !it.readFlag } }
+    val conversations = (conversationsState as? UiState.Success)?.data.orEmpty()
+    val unreadChatsCount = remember(conversations, me.userId) {
+        conversations.sumOf { it.unreadFor(me.userId) }
+    }
+
+    // Back from secondary top-level tab returns to Chat when no detail pane is active
+    BackHandler(
+        enabled = currentTab != CampusTab.CHAT &&
+            activeConversationId == null &&
+            activeGroupId == null &&
+            !showNotifications &&
+            !showAdminPanel
+    ) {
+        currentTab = CampusTab.CHAT
+    }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val isWide = maxWidth >= 720.dp
+
+        Scaffold(
+            snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+            contentWindowInsets = WindowInsets.navigationBars,
+            bottomBar = {
+                if (!isWide) {
+                    NavigationBar {
+                        CampusTab.entries.forEach { tab ->
+                            val badgeCount = if (tab == CampusTab.CHAT) unreadChatsCount else 0
+                            NavigationBarItem(
+                                selected = currentTab == tab,
+                                onClick = { currentTab = tab },
+                                icon = {
+                                    BadgedBox(
+                                        badge = {
+                                            if (badgeCount > 0) Badge { Text("$badgeCount") }
+                                        }
+                                    ) {
+                                        Icon(tab.icon, contentDescription = tab.label)
+                                    }
+                                },
+                                label = { Text(tab.label) },
+                                modifier = Modifier.testTag(tab.testTag)
+                            )
+                        }
+                    }
+                }
+            }
+        ) { innerPadding ->
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                if (isWide) {
+                    NavigationRail(
+                        modifier = Modifier.fillMaxHeight(),
+                        header = {
+                            Box(modifier = Modifier.padding(vertical = 12.dp)) {
+                                CampusLogoMark(size = 38.dp)
+                            }
+                        }
+                    ) {
+                        CampusTab.entries.forEach { tab ->
+                            val badgeCount = if (tab == CampusTab.CHAT) unreadChatsCount else 0
+                            NavigationRailItem(
+                                selected = currentTab == tab,
+                                onClick = { currentTab = tab },
+                                icon = {
+                                    BadgedBox(
+                                        badge = {
+                                            if (badgeCount > 0) Badge { Text("$badgeCount") }
+                                        }
+                                    ) {
+                                        Icon(tab.icon, contentDescription = tab.label)
+                                    }
+                                },
+                                label = { Text(tab.label) },
+                                modifier = Modifier.testTag(tab.testTag)
+                            )
+                        }
+                    }
+                }
+
+                Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                    when (currentTab) {
+                        CampusTab.CHAT -> ChatTabScreen(
+                            me = me,
+                            conversationsState = conversationsState,
+                            activeConversationId = activeConversationId,
+                            activeMessagesState = activeMessagesState,
+                            directory = directory,
+                            connections = connections,
+                            blockedUsers = blockedUsers,
+                            unreadNotificationCount = unreadNotifCount,
+                            onSelectConversation = vm::selectConversation,
+                            onOpenNotifications = { showNotifications = true },
+                            onSendConnectionRequest = vm::sendConnectionRequest,
+                            onRespondConnectionRequest = vm::respondConnectionRequest,
+                            onRemoveConnection = vm::removeConnection,
+                            onStartChatWith = { peer ->
+                                vm.startChatWith(peer)
+                            },
+                            onSendMessage = vm::sendChatMessage,
+                            onMarkRead = vm::markConversationRead,
+                            onSetTyping = vm::setTyping,
+                            onToggleReaction = vm::toggleMessageReaction,
+                            onEditMessage = vm::editMessage,
+                            onDeleteMessage = vm::deleteMessage,
+                            onUpdateConvPref = vm::updateConversationPreference,
+                            onBlockUser = vm::blockUser,
+                            onReport = vm::submitReport
+                        )
+
+                        CampusTab.UPDATES -> UpdatesTabScreen(
+                            me = me,
+                            statusesState = statusesState,
+                            connections = connections,
+                            blockedUsers = blockedUsers,
+                            activeStatusViewsState = activeStatusViewsState,
+                            onPostStatus = vm::postStatus,
+                            onDeleteStatus = vm::deleteStatus,
+                            onOpenStatusForViewers = vm::selectStatusForViewers,
+                            onRecordView = vm::recordStatusView
+                        )
+
+                        CampusTab.GROUPS -> GroupsTabScreen(
+                            me = me,
+                            groupsState = groupsState,
+                            activeGroupId = activeGroupId,
+                            activeGroupMessagesState = activeGroupMessagesState,
+                            directory = directory,
+                            onSelectGroup = vm::selectGroup,
+                            onCreateGroup = { name, desc, cat, branchR, deptR, semR, subj, priv, joinPol ->
+                                vm.createGroup(name, desc, cat, branchR, deptR, semR, subj, priv, joinPol) { gid ->
+                                    vm.selectGroup(gid)
+                                }
+                            },
+                            onJoinPublicGroup = vm::joinPublicGroup,
+                            onRequestJoinGroup = vm::requestJoinGroup,
+                            onReviewRequest = vm::reviewGroupJoinRequest,
+                            onUpdateMembership = vm::updateGroupMembership,
+                            onSendGroupMessage = vm::sendGroupMessage,
+                            onToggleGroupReaction = vm::toggleGroupReaction
+                        )
+
+                        CampusTab.YOU -> YouProfileScreen(
+                            me = me,
+                            blockedUsers = blockedUsers,
+                            devicesState = devicesState,
+                            unreadNotificationCount = unreadNotifCount,
+                            isAdmin = vm.isCurrentUserAdmin,
+                            darkThemeOverride = darkThemeOverride,
+                            onToggleTheme = vm::toggleDarkTheme,
+                            onOpenNotifications = { showNotifications = true },
+                            onOpenAdminPanel = { showAdminPanel = true },
+                            onUpdateProfile = vm::updateProfile,
+                            onSavePreferences = vm::updatePrivacyAndNotifications,
+                            onUnblockUser = vm::unblockUser,
+                            onRevokeDevice = vm::revokeDevice,
+                            onSignOut = onSignOut,
+                            onDeleteAccount = {
+                                vm.deleteAccount(onDeleted = onSignOut)
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showNotifications) {
+        NotificationsSheet(
+            notificationsState = notificationsState,
+            onMarkRead = vm::markNotificationRead,
+            onMarkAllRead = vm::markAllNotificationsRead,
+            onDismiss = { showNotifications = false }
+        )
+    }
+
+    if (showAdminPanel && vm.isCurrentUserAdmin) {
+        AdminModerationSheet(
+            usersState = adminUsersState,
+            reportsState = adminReportsState,
+            collegesState = collegesState,
+            auditLogsState = auditLogsState,
+            onVerifyUser = vm::adminVerifyUser,
+            onResolveReport = vm::adminResolveReport,
+            onAddCollege = vm::adminAddCollege,
+            onDismiss = { showAdminPanel = false }
+        )
+    }
+}

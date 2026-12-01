@@ -1,0 +1,6 @@
+{
+  "name": "CampusOne",
+  "description": "Private college communication and community platform for verified students and faculty.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

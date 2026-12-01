@@ -1,0 +1,10 @@
+<resources>
+    <string name="app_name">CampusOne</string>
+    <string name="tagline">One Campus. One Community.</string>
+    <string name="sign_in_with_google">Sign in with Google</string>
+    <string name="nav_chat">Chat</string>
+    <string name="nav_updates">Updates</string>
+    <string name="nav_groups">Groups</string>
+    <string name="nav_you">You</string>
+    <string name="error_generic">Something went wrong. Please try again.</string>
+</resources>

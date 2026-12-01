@@ -1,0 +1,586 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- GLOBAL PRIMITIVES ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        ('email' in request.auth.token &&
+         request.auth.token.email == 'livewithhariom@gmail.com' &&
+         'email_verified' in request.auth.token &&
+         request.auth.token.email_verified == true)
+      );
+    }
+
+    // --- VALIDATION HELPERS ---
+    function isValidCollege(data) {
+      return data.name is string && data.name.size() >= 2 && data.name.size() <= 120 &&
+             data.shortName is string && data.shortName.size() >= 1 && data.shortName.size() <= 20 &&
+             data.domains is list && data.domains.size() <= 10 &&
+             (data.domains.size() == 0 || data.domains[0] is string) &&
+             data.branches is list && data.branches.size() <= 40 &&
+             (data.branches.size() == 0 || data.branches[0] is string) &&
+             data.departments is list && data.departments.size() <= 40 &&
+             (data.departments.size() == 0 || data.departments[0] is string) &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidUserAccount(data) {
+      return data.userId is string && data.userId.size() <= 128 &&
+             data.username is string && data.username.size() >= 3 && data.username.size() <= 30 &&
+             data.username.matches('^[a-zA-Z0-9._]+$') &&
+             data.realName is string && data.realName.size() >= 1 && data.realName.size() <= 80 &&
+             data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
+             data.collegeEmail is string && data.collegeEmail.size() >= 3 && data.collegeEmail.size() <= 120 &&
+             data.collegeEmailVerified is bool &&
+             data.accountType in ['STUDENT', 'FACULTY'] &&
+             data.collegeId is string && data.collegeId.size() >= 2 && data.collegeId.size() <= 64 &&
+             data.collegeName is string && data.collegeName.size() >= 2 && data.collegeName.size() <= 120 &&
+             (!('branch' in data) || (data.branch is string && data.branch.size() <= 80)) &&
+             (!('department' in data) || (data.department is string && data.department.size() <= 80)) &&
+             (!('semester' in data) || (data.semester is string && data.semester.size() <= 30)) &&
+             (!('enrollmentNumber' in data) || (data.enrollmentNumber is string && data.enrollmentNumber.size() <= 40)) &&
+             (!('facultyDesignation' in data) || (data.facultyDesignation is string && data.facultyDesignation.size() <= 60)) &&
+             data.verificationStatus in ['PENDING', 'VERIFIED', 'ADMIN_VERIFIED', 'REJECTED'] &&
+             data.showRealName is bool &&
+             (!('bio' in data) || (data.bio is string && data.bio.size() <= 200)) &&
+             (!('avatarBase64' in data) || data.avatarBase64 == null || (data.avatarBase64 is string && data.avatarBase64.size() <= 250000)) &&
+             data.onlineVisibility in ['EVERYONE', 'CONNECTIONS', 'NOBODY'] &&
+             data.readReceiptsEnabled is bool &&
+             data.profileVisibility in ['CAMPUS', 'CONNECTIONS', 'PRIVATE'] &&
+             data.connectionPrivacy in ['EVERYONE', 'SAME_BRANCH', 'NOBODY'] &&
+             data.statusPrivacy in ['CONNECTIONS', 'BRANCH', 'CONNECTIONS_AND_BRANCH', 'CENTRAL'] &&
+             data.notifyDm is bool &&
+             data.notifyGroups is bool &&
+             data.notifyStatuses is bool &&
+             data.notifyConnections is bool &&
+             data.notifyAnnouncements is bool &&
+             data.notifyPreviews is bool &&
+             data.role in ['USER', 'ADMIN'] &&
+             data.accountSuspended is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidDirectoryProfile(data) {
+      return data.userId is string && data.userId.size() <= 128 &&
+             data.username is string && data.username.size() >= 3 && data.username.size() <= 30 &&
+             data.usernameLower is string && data.usernameLower.size() >= 3 && data.usernameLower.size() <= 30 &&
+             data.visibleName is string && data.visibleName.size() <= 80 &&
+             data.showRealName is bool &&
+             data.accountType in ['STUDENT', 'FACULTY'] &&
+             data.collegeId is string && data.collegeId.size() >= 2 && data.collegeId.size() <= 64 &&
+             data.collegeName is string && data.collegeName.size() >= 2 && data.collegeName.size() <= 120 &&
+             (!('branch' in data) || (data.branch is string && data.branch.size() <= 80)) &&
+             (!('department' in data) || (data.department is string && data.department.size() <= 80)) &&
+             (!('semester' in data) || (data.semester is string && data.semester.size() <= 30)) &&
+             (!('facultyDesignation' in data) || (data.facultyDesignation is string && data.facultyDesignation.size() <= 60)) &&
+             (!('enrollmentLookupHash' in data) || (data.enrollmentLookupHash is string && data.enrollmentLookupHash.size() <= 80)) &&
+             data.verificationStatus in ['PENDING', 'VERIFIED', 'ADMIN_VERIFIED', 'REJECTED'] &&
+             (!('bio' in data) || (data.bio is string && data.bio.size() <= 200)) &&
+             (!('avatarBase64' in data) || data.avatarBase64 == null || (data.avatarBase64 is string && data.avatarBase64.size() <= 250000)) &&
+             data.onlineNow is bool &&
+             data.onlineVisibility in ['EVERYONE', 'CONNECTIONS', 'NOBODY'] &&
+             data.readReceiptsEnabled is bool &&
+             data.profileVisibility in ['CAMPUS', 'CONNECTIONS', 'PRIVATE'] &&
+             data.connectionPrivacy in ['EVERYONE', 'SAME_BRANCH', 'NOBODY'] &&
+             data.accountSuspended is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidDevice(data) {
+      return data.userId is string && data.userId.size() <= 128 &&
+             data.deviceName is string && data.deviceName.size() >= 1 && data.deviceName.size() <= 80 &&
+             data.deviceType is string && data.deviceType.size() >= 1 && data.deviceType.size() <= 40 &&
+             data.platform is string && data.platform.size() >= 1 && data.platform.size() <= 40 &&
+             data.sessionActive is bool &&
+             data.lastActiveAt is timestamp && data.lastActiveAt <= request.time &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidBlockedUser(data) {
+      return data.userId is string && data.userId.size() <= 128 &&
+             data.blockedUid is string && data.blockedUid.size() >= 1 && data.blockedUid.size() <= 128 &&
+             data.blockedUsername is string && data.blockedUsername.size() >= 1 && data.blockedUsername.size() <= 40 &&
+             (!('reason' in data) || (data.reason is string && data.reason.size() <= 200)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidNotification(data) {
+      return data.userId is string && data.userId.size() <= 128 &&
+             data.type is string && data.type.size() >= 1 && data.type.size() <= 40 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+             data.body is string && data.body.size() >= 1 && data.body.size() <= 300 &&
+             data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128 &&
+             data.actorUsername is string && data.actorUsername.size() >= 1 && data.actorUsername.size() <= 40 &&
+             (!('targetId' in data) || (data.targetId is string && data.targetId.size() <= 128)) &&
+             data.readFlag is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidConnectionRequest(data) {
+      return data.fromUid is string && data.fromUid.size() >= 1 && data.fromUid.size() <= 128 &&
+             data.fromUsername is string && data.fromUsername.size() >= 1 && data.fromUsername.size() <= 40 &&
+             (!('fromAccountType' in data) || (data.fromAccountType is string && data.fromAccountType.size() <= 20)) &&
+             (!('fromBranch' in data) || (data.fromBranch is string && data.fromBranch.size() <= 80)) &&
+             data.toUid is string && data.toUid.size() >= 1 && data.toUid.size() <= 128 &&
+             data.toUsername is string && data.toUsername.size() >= 1 && data.toUsername.size() <= 40 &&
+             (!('toAccountType' in data) || (data.toAccountType is string && data.toAccountType.size() <= 20)) &&
+             (!('toBranch' in data) || (data.toBranch is string && data.toBranch.size() <= 80)) &&
+             data.collegeId is string && data.collegeId.size() >= 2 && data.collegeId.size() <= 64 &&
+             data.participantUids is list && data.participantUids.size() == 2 &&
+             data.status in ['PENDING', 'ACCEPTED', 'REJECTED', 'CANCELLED'] &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidConversation(data) {
+      return data.participantUids is list && data.participantUids.size() == 2 &&
+             data.participantNames is map &&
+             (!('participantTypes' in data) || data.participantTypes is map) &&
+             data.collegeId is string && data.collegeId.size() >= 2 && data.collegeId.size() <= 64 &&
+             (!('lastMessageText' in data) || (data.lastMessageText is string && data.lastMessageText.size() <= 500)) &&
+             (!('lastMessageSenderUid' in data) || (data.lastMessageSenderUid is string && data.lastMessageSenderUid.size() <= 128)) &&
+             (!('lastMessageType' in data) || (data.lastMessageType is string && data.lastMessageType.size() <= 20)) &&
+             (!('lastMessageAt' in data) || data.lastMessageAt == null || data.lastMessageAt is timestamp) &&
+             (!('pinnedBy' in data) || (data.pinnedBy is list && data.pinnedBy.size() <= 2)) &&
+             (!('archivedBy' in data) || (data.archivedBy is list && data.archivedBy.size() <= 2)) &&
+             (!('mutedBy' in data) || (data.mutedBy is list && data.mutedBy.size() <= 2)) &&
+             (!('deletedBy' in data) || (data.deletedBy is list && data.deletedBy.size() <= 2)) &&
+             (!('typingUids' in data) || (data.typingUids is list && data.typingUids.size() <= 2)) &&
+             (!('unreadCounts' in data) || data.unreadCounts is map) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidChatMessage(data) {
+      return data.conversationId is string && data.conversationId.size() >= 1 && data.conversationId.size() <= 128 &&
+             data.senderUid is string && data.senderUid.size() >= 1 && data.senderUid.size() <= 128 &&
+             data.senderUsername is string && data.senderUsername.size() >= 1 && data.senderUsername.size() <= 40 &&
+             data.participantUids is list && data.participantUids.size() == 2 &&
+             data.text is string && data.text.size() <= 4000 &&
+             data.messageType in ['TEXT', 'IMAGE', 'DOCUMENT'] &&
+             (!('attachmentName' in data) || data.attachmentName == null || (data.attachmentName is string && data.attachmentName.size() <= 160)) &&
+             (!('attachmentMime' in data) || data.attachmentMime == null || (data.attachmentMime is string && data.attachmentMime.size() <= 80)) &&
+             (!('mediaBase64' in data) || data.mediaBase64 == null || (data.mediaBase64 is string && data.mediaBase64.size() <= 350000)) &&
+             (!('replyToMessageId' in data) || data.replyToMessageId == null || (data.replyToMessageId is string && data.replyToMessageId.size() <= 128)) &&
+             (!('replyToPreview' in data) || data.replyToPreview == null || (data.replyToPreview is string && data.replyToPreview.size() <= 200)) &&
+             (!('reactions' in data) || data.reactions is map) &&
+             (!('readBy' in data) || (data.readBy is list && data.readBy.size() <= 2)) &&
+             (!('deliveredTo' in data) || (data.deliveredTo is list && data.deliveredTo.size() <= 2)) &&
+             data.editedFlag is bool &&
+             data.deletedFlag is bool &&
+             (!('deletedForUids' in data) || (data.deletedForUids is list && data.deletedForUids.size() <= 2)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidCampusStatus(data) {
+      return data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128 &&
+             data.authorUsername is string && data.authorUsername.size() >= 1 && data.authorUsername.size() <= 40 &&
+             data.authorAccountType in ['STUDENT', 'FACULTY'] &&
+             data.collegeId is string && data.collegeId.size() >= 2 && data.collegeId.size() <= 64 &&
+             (!('branch' in data) || (data.branch is string && data.branch.size() <= 80)) &&
+             data.audience in ['CONNECTIONS', 'BRANCH', 'CONNECTIONS_AND_BRANCH', 'CENTRAL'] &&
+             data.announcementKind in ['PERSONAL', 'FACULTY_PERSONAL', 'OFFICIAL_ANNOUNCEMENT'] &&
+             data.mediaType in ['TEXT', 'IMAGE', 'VIDEO_LINK'] &&
+             data.text is string && data.text.size() <= 1000 &&
+             (!('backgroundColorHex' in data) || (data.backgroundColorHex is string && data.backgroundColorHex.size() <= 16)) &&
+             (!('mediaBase64' in data) || data.mediaBase64 == null || (data.mediaBase64 is string && data.mediaBase64.size() <= 350000)) &&
+             data.viewerCount is int && data.viewerCount >= 0 &&
+             data.expiresAt is timestamp &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidStatusView(data) {
+      return data.statusId is string && data.statusId.size() >= 1 && data.statusId.size() <= 128 &&
+             data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128 &&
+             data.viewerUid is string && data.viewerUid.size() >= 1 && data.viewerUid.size() <= 128 &&
+             data.viewerUsername is string && data.viewerUsername.size() >= 1 && data.viewerUsername.size() <= 40 &&
+             (!('reactionEmoji' in data) || data.reactionEmoji == null || (data.reactionEmoji is string && data.reactionEmoji.size() <= 16)) &&
+             data.viewedAt is timestamp && data.viewedAt <= request.time;
+    }
+
+    function isValidCampusGroup(data) {
+      return data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
+             (!('description' in data) || (data.description is string && data.description.size() <= 400)) &&
+             data.category is string && data.category.size() >= 2 && data.category.size() <= 40 &&
+             data.collegeId is string && data.collegeId.size() >= 2 && data.collegeId.size() <= 64 &&
+             (!('branchRestriction' in data) || (data.branchRestriction is string && data.branchRestriction.size() <= 80)) &&
+             (!('departmentRestriction' in data) || (data.departmentRestriction is string && data.departmentRestriction.size() <= 80)) &&
+             (!('semesterRestriction' in data) || (data.semesterRestriction is string && data.semesterRestriction.size() <= 30)) &&
+             (!('subject' in data) || (data.subject is string && data.subject.size() <= 80)) &&
+             data.privacy in ['PUBLIC', 'PRIVATE'] &&
+             data.joinPolicy in ['OPEN', 'APPROVAL_REQUIRED'] &&
+             data.creatorUid is string && data.creatorUid.size() >= 1 && data.creatorUid.size() <= 128 &&
+             data.adminUids is list && data.adminUids.size() >= 1 && data.adminUids.size() <= 20 &&
+             data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 200 &&
+             (!('pendingRequestUids' in data) || (data.pendingRequestUids is list && data.pendingRequestUids.size() <= 100)) &&
+             (!('invitedUids' in data) || (data.invitedUids is list && data.invitedUids.size() <= 100)) &&
+             data.memberCount is int && data.memberCount >= 1 &&
+             (!('lastMessageText' in data) || (data.lastMessageText is string && data.lastMessageText.size() <= 400)) &&
+             (!('lastMessageAt' in data) || data.lastMessageAt == null || data.lastMessageAt is timestamp) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidGroupMessage(data) {
+      return data.groupId is string && data.groupId.size() >= 1 && data.groupId.size() <= 128 &&
+             data.senderUid is string && data.senderUid.size() >= 1 && data.senderUid.size() <= 128 &&
+             data.senderUsername is string && data.senderUsername.size() >= 1 && data.senderUsername.size() <= 40 &&
+             data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 200 &&
+             data.text is string && data.text.size() <= 4000 &&
+             data.messageType in ['TEXT', 'IMAGE', 'DOCUMENT'] &&
+             (!('attachmentName' in data) || data.attachmentName == null || (data.attachmentName is string && data.attachmentName.size() <= 160)) &&
+             (!('mediaBase64' in data) || data.mediaBase64 == null || (data.mediaBase64 is string && data.mediaBase64.size() <= 350000)) &&
+             (!('replyToMessageId' in data) || data.replyToMessageId == null || (data.replyToMessageId is string && data.replyToMessageId.size() <= 128)) &&
+             (!('replyToPreview' in data) || data.replyToPreview == null || (data.replyToPreview is string && data.replyToPreview.size() <= 200)) &&
+             (!('reactions' in data) || data.reactions is map) &&
+             (!('readBy' in data) || (data.readBy is list && data.readBy.size() <= 200)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidReport(data) {
+      return data.reporterUid is string && data.reporterUid.size() >= 1 && data.reporterUid.size() <= 128 &&
+             data.reporterUsername is string && data.reporterUsername.size() >= 1 && data.reporterUsername.size() <= 40 &&
+             data.targetType is string && data.targetType.size() >= 1 && data.targetType.size() <= 30 &&
+             data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128 &&
+             (!('targetLabel' in data) || (data.targetLabel is string && data.targetLabel.size() <= 120)) &&
+             data.reason is string && data.reason.size() >= 2 && data.reason.size() <= 120 &&
+             (!('details' in data) || (data.details is string && data.details.size() <= 500)) &&
+             data.status in ['OPEN', 'REVIEWED', 'DISMISSED'] &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidAuditLog(data) {
+      return data.adminUid is string && data.adminUid.size() >= 1 && data.adminUid.size() <= 128 &&
+             data.adminEmail is string && data.adminEmail.size() >= 3 && data.adminEmail.size() <= 120 &&
+             data.action is string && data.action.size() >= 2 && data.action.size() <= 80 &&
+             data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128 &&
+             data.details is string && data.details.size() <= 500 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    // --- COLLECTION RULES ---
+
+    match /admins/{adminUid} {
+      allow get: if isOwner(adminUid);
+      allow list, write: if false;
+    }
+
+    match /colleges/{collegeId} {
+      allow get: if isSignedIn() && isValidId(collegeId);
+      allow list: if isSignedIn();
+      allow create, update: if isAdmin() && isValidId(collegeId) && isValidCollege(incoming());
+      allow delete: if isAdmin() && isValidId(collegeId);
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) && isOwner(userId) &&
+                       incoming().userId == userId &&
+                       incoming().role == 'USER' &&
+                       incoming().accountSuspended == false &&
+                       incoming().verificationStatus in ['PENDING', 'VERIFIED'] &&
+                       isValidUserAccount(incoming());
+      allow update: if isValidId(userId) && isSignedIn() &&
+                       isValidUserAccount(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt && (
+                         isAdmin() || (
+                           isOwner(userId) &&
+                           incoming().role == existing().role &&
+                           incoming().accountSuspended == existing().accountSuspended &&
+                           (incoming().verificationStatus == existing().verificationStatus || incoming().verificationStatus in ['PENDING', 'VERIFIED']) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'username', 'realName', 'collegeEmail', 'collegeEmailVerified',
+                             'collegeId', 'collegeName', 'branch', 'department', 'semester',
+                             'enrollmentNumber', 'facultyDesignation', 'verificationStatus',
+                             'showRealName', 'bio', 'avatarBase64', 'onlineVisibility',
+                             'readReceiptsEnabled', 'profileVisibility', 'connectionPrivacy',
+                             'statusPrivacy', 'notifyDm', 'notifyGroups', 'notifyStatuses',
+                             'notifyConnections', 'notifyAnnouncements', 'notifyPreviews', 'updatedAt'
+                           ])
+                         )
+                       );
+      allow delete: if isValidId(userId) && isOwner(userId);
+
+      match /devices/{deviceId} {
+        allow get: if isValidId(deviceId) && isOwner(userId);
+        allow list: if isOwner(userId);
+        allow create: if isValidId(deviceId) && isOwner(userId) &&
+                         incoming().userId == userId &&
+                         isValidDevice(incoming());
+        allow update: if isValidId(deviceId) && isOwner(userId) &&
+                         isValidDevice(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['deviceName', 'sessionActive', 'lastActiveAt', 'updatedAt']);
+        allow delete: if isValidId(deviceId) && isOwner(userId);
+      }
+
+      match /blocked_users/{blockedUid} {
+        allow get: if isValidId(blockedUid) && isOwner(userId);
+        allow list: if isOwner(userId);
+        allow create: if isValidId(blockedUid) && isOwner(userId) &&
+                         incoming().userId == userId &&
+                         incoming().blockedUid == blockedUid &&
+                         isValidBlockedUser(incoming());
+        allow delete: if isValidId(blockedUid) && isOwner(userId);
+      }
+
+      match /notifications/{notificationId} {
+        allow get: if isValidId(notificationId) && isOwner(userId);
+        allow list: if isOwner(userId);
+        allow create: if isValidId(notificationId) && isSignedIn() &&
+                         incoming().userId == userId &&
+                         incoming().actorUid == request.auth.uid &&
+                         incoming().readFlag == false &&
+                         isValidNotification(incoming());
+        allow update: if isValidId(notificationId) && isOwner(userId) &&
+                         isValidNotification(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['readFlag', 'updatedAt']);
+        allow delete: if isValidId(notificationId) && isOwner(userId);
+      }
+    }
+
+    match /directory_profiles/{userId} {
+      allow get: if isValidId(userId) && isSignedIn();
+      allow list: if isSignedIn() && resource.data.collegeId is string && resource.data.accountSuspended == false;
+      allow create: if isValidId(userId) && isOwner(userId) &&
+                       incoming().userId == userId &&
+                       incoming().accountSuspended == false &&
+                       incoming().verificationStatus in ['PENDING', 'VERIFIED'] &&
+                       isValidDirectoryProfile(incoming());
+      allow update: if isValidId(userId) && isSignedIn() &&
+                       isValidDirectoryProfile(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt && (
+                         isAdmin() || (
+                           isOwner(userId) &&
+                           incoming().accountSuspended == existing().accountSuspended &&
+                           (incoming().verificationStatus == existing().verificationStatus || incoming().verificationStatus in ['PENDING', 'VERIFIED']) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'username', 'usernameLower', 'visibleName', 'showRealName',
+                             'collegeId', 'collegeName', 'branch', 'department', 'semester',
+                             'facultyDesignation', 'enrollmentLookupHash', 'verificationStatus',
+                             'bio', 'avatarBase64', 'onlineNow', 'onlineVisibility',
+                             'readReceiptsEnabled', 'profileVisibility', 'connectionPrivacy', 'updatedAt'
+                           ])
+                         )
+                       );
+      allow delete: if isValidId(userId) && isOwner(userId);
+    }
+
+    match /connection_requests/{requestId} {
+      allow get: if isValidId(requestId) && isSignedIn() && request.auth.uid in existing().participantUids;
+      allow list: if isSignedIn() && request.auth.uid in resource.data.participantUids;
+      allow create: if isValidId(requestId) && isSignedIn() &&
+                       isValidConnectionRequest(incoming()) &&
+                       incoming().fromUid == request.auth.uid &&
+                       incoming().toUid != request.auth.uid &&
+                       request.auth.uid in incoming().participantUids &&
+                       incoming().status == 'PENDING';
+      allow update: if isValidId(requestId) && isSignedIn() &&
+                       request.auth.uid in existing().participantUids &&
+                       isValidConnectionRequest(incoming()) &&
+                       incoming().participantUids == existing().participantUids &&
+                       incoming().createdAt == existing().createdAt && (
+                         (existing().status == 'PENDING' && existing().toUid == request.auth.uid &&
+                          incoming().status in ['ACCEPTED', 'REJECTED'] &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+                         (existing().status == 'PENDING' && existing().fromUid == request.auth.uid &&
+                          incoming().status == 'CANCELLED' &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+                         (existing().status in ['REJECTED', 'CANCELLED'] && incoming().fromUid == request.auth.uid &&
+                          incoming().status == 'PENDING' &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['fromUid', 'fromUsername', 'fromAccountType', 'fromBranch', 'toUid', 'toUsername', 'toAccountType', 'toBranch', 'status', 'updatedAt']))
+                       );
+      allow delete: if isValidId(requestId) && isSignedIn() && request.auth.uid in existing().participantUids;
+    }
+
+    match /conversations/{conversationId} {
+      allow get: if isValidId(conversationId) && isSignedIn() && request.auth.uid in existing().participantUids;
+      allow list: if isSignedIn() && request.auth.uid in resource.data.participantUids;
+      allow create: if isValidId(conversationId) && isSignedIn() &&
+                       isValidConversation(incoming()) &&
+                       request.auth.uid in incoming().participantUids;
+      allow update: if isValidId(conversationId) && isSignedIn() &&
+                       request.auth.uid in existing().participantUids &&
+                       isValidConversation(incoming()) &&
+                       incoming().participantUids == existing().participantUids &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'lastMessageText', 'lastMessageSenderUid', 'lastMessageType', 'lastMessageAt',
+                         'pinnedBy', 'archivedBy', 'mutedBy', 'deletedBy', 'typingUids',
+                         'unreadCounts', 'participantNames', 'updatedAt'
+                       ]);
+
+      match /messages/{messageId} {
+        allow get: if isValidId(messageId) && isSignedIn() && request.auth.uid in existing().participantUids;
+        allow list: if isSignedIn() && request.auth.uid in resource.data.participantUids;
+        allow create: if isValidId(messageId) && isSignedIn() &&
+                         isValidChatMessage(incoming()) &&
+                         incoming().conversationId == conversationId &&
+                         incoming().senderUid == request.auth.uid &&
+                         request.auth.uid in incoming().participantUids;
+        allow update: if isValidId(messageId) && isSignedIn() &&
+                         request.auth.uid in existing().participantUids &&
+                         isValidChatMessage(incoming()) &&
+                         incoming().conversationId == existing().conversationId &&
+                         incoming().senderUid == existing().senderUid &&
+                         incoming().participantUids == existing().participantUids &&
+                         incoming().createdAt == existing().createdAt && (
+                           (existing().senderUid == request.auth.uid &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['text', 'editedFlag', 'deletedFlag', 'reactions', 'readBy', 'deliveredTo', 'deletedForUids', 'updatedAt'])) ||
+                           incoming().diff(existing()).affectedKeys().hasOnly(['reactions', 'readBy', 'deliveredTo', 'deletedForUids', 'updatedAt'])
+                         );
+      }
+    }
+
+    match /statuses/{statusId} {
+      allow get: if isValidId(statusId) && isSignedIn();
+      allow list: if isSignedIn() && resource.data.collegeId is string;
+      allow create: if isValidId(statusId) && isSignedIn() &&
+                       isValidCampusStatus(incoming()) &&
+                       incoming().authorUid == request.auth.uid &&
+                       (incoming().announcementKind != 'OFFICIAL_ANNOUNCEMENT' ||
+                        isAdmin() ||
+                        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+                         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.accountType == 'FACULTY'));
+      allow update: if isValidId(statusId) && isSignedIn() &&
+                       isValidCampusStatus(incoming()) &&
+                       incoming().authorUid == existing().authorUid &&
+                       incoming().createdAt == existing().createdAt && (
+                         (existing().authorUid == request.auth.uid &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['text', 'audience', 'viewerCount', 'updatedAt'])) ||
+                         incoming().diff(existing()).affectedKeys().hasOnly(['viewerCount', 'updatedAt'])
+                       );
+      allow delete: if isValidId(statusId) && isSignedIn() && (existing().authorUid == request.auth.uid || isAdmin());
+
+      match /views/{viewerUid} {
+        allow get: if isValidId(viewerUid) && isSignedIn() && (request.auth.uid == viewerUid || existing().authorUid == request.auth.uid);
+        allow list: if isSignedIn() && resource.data.authorUid == request.auth.uid;
+        allow create, update: if isValidId(viewerUid) && isOwner(viewerUid) &&
+                                 incoming().viewerUid == request.auth.uid &&
+                                 incoming().statusId == statusId &&
+                                 isValidStatusView(incoming());
+      }
+    }
+
+    match /groups/{groupId} {
+      allow get: if isValidId(groupId) && isSignedIn();
+      allow list: if isSignedIn() && resource.data.collegeId is string;
+      allow create: if isValidId(groupId) && isSignedIn() &&
+                       isValidCampusGroup(incoming()) &&
+                       incoming().creatorUid == request.auth.uid &&
+                       request.auth.uid in incoming().adminUids &&
+                       request.auth.uid in incoming().memberUids;
+      allow update: if isValidId(groupId) && isSignedIn() &&
+                       isValidCampusGroup(incoming()) &&
+                       incoming().creatorUid == existing().creatorUid &&
+                       incoming().collegeId == existing().collegeId &&
+                       incoming().createdAt == existing().createdAt && (
+                         isAdmin() ||
+                         (request.auth.uid in existing().adminUids &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'name', 'description', 'category', 'branchRestriction',
+                            'departmentRestriction', 'semesterRestriction', 'subject',
+                            'privacy', 'joinPolicy', 'adminUids', 'memberUids',
+                            'pendingRequestUids', 'invitedUids', 'memberCount',
+                            'lastMessageText', 'lastMessageAt', 'updatedAt'
+                          ])) ||
+                         (request.auth.uid in existing().memberUids &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'memberUids', 'adminUids', 'memberCount', 'lastMessageText', 'lastMessageAt', 'updatedAt'
+                          ])) ||
+                         ((existing().privacy == 'PUBLIC' && existing().joinPolicy == 'OPEN') &&
+                          request.auth.uid in incoming().memberUids &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'memberUids', 'memberCount', 'updatedAt'
+                          ])) ||
+                         ((request.auth.uid in existing().invitedUids) &&
+                          request.auth.uid in incoming().memberUids &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'memberUids', 'invitedUids', 'memberCount', 'updatedAt'
+                          ])) ||
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'pendingRequestUids', 'updatedAt'
+                         ])
+                       );
+      allow delete: if isValidId(groupId) && isSignedIn() && (existing().creatorUid == request.auth.uid || isAdmin());
+
+      match /messages/{messageId} {
+        allow get: if isValidId(messageId) && isSignedIn() && request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+        allow create: if isValidId(messageId) && isSignedIn() &&
+                         isValidGroupMessage(incoming()) &&
+                         incoming().groupId == groupId &&
+                         incoming().senderUid == request.auth.uid &&
+                         request.auth.uid in incoming().memberUids;
+        allow update: if isValidId(messageId) && isSignedIn() &&
+                         request.auth.uid in existing().memberUids &&
+                         isValidGroupMessage(incoming()) &&
+                         incoming().groupId == existing().groupId &&
+                         incoming().senderUid == existing().senderUid &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['reactions', 'readBy', 'text', 'updatedAt']);
+      }
+    }
+
+    match /reports/{reportId} {
+      allow get: if isValidId(reportId) && isSignedIn() && (existing().reporterUid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.reporterUid == request.auth.uid || isAdmin());
+      allow create: if isValidId(reportId) && isSignedIn() &&
+                       isValidReport(incoming()) &&
+                       incoming().reporterUid == request.auth.uid &&
+                       incoming().status == 'OPEN';
+      allow update: if isValidId(reportId) && isAdmin() &&
+                       isValidReport(incoming()) &&
+                       incoming().reporterUid == existing().reporterUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+    }
+
+    match /audit_logs/{logId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidId(logId) && isAdmin() && isValidAuditLog(incoming());
+      allow update, delete: if false;
+    }
+  }
+}

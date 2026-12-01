@@ -1,0 +1,2960 @@
+CAMPUSONE — COMPLETE FULL-STACK APPLICATION MASTER PROMPT
+
+Act as a senior full-stack software engineer, UI/UX designer, database architect, cybersecurity engineer, and mobile application developer.
+
+Build a complete, production-oriented college communication and community platform called CampusOne.
+
+The platform should be designed to bring college students and faculty together in one digital environment, combining private messaging, college connections, status updates, group communities, privacy controls, and account management.
+
+The application should be modern, responsive, mobile-friendly, secure, scalable, and fully functional.
+
+Do not create merely a static prototype. Implement real authentication, database persistence, APIs, application logic, responsive interfaces, and working features.
+
+If a feature cannot be fully implemented because an external service or credential is missing, implement its integration structure, provide a clearly documented setup requirement, and never pretend that it is working.
+
+1. PRODUCT IDENTITY
+
+App name: CampusOne
+
+Tagline: One Campus. One Community.
+
+Product vision:
+
+Create a private communication and social platform exclusively for verified college students and faculty.
+
+CampusOne should provide the communication experience people expect from modern messaging applications, but organize it around the college community, branches, faculty, students, and academic groups.
+
+The application should feel premium, modern, simple, intuitive, and trustworthy.
+
+Brand colors:
+
+
+
+
+
+Primary dark blue: inspired by the Madhya Institute of Technology and Science (MITS) college identity.
+
+
+
+Secondary blue: bright, modern blue.
+
+
+
+Accent colors: cyan, violet, and magenta gradients.
+
+
+
+Background: white and very light neutral shades.
+
+
+
+Dark mode: deep navy and charcoal.
+
+
+
+Text: high contrast and accessible.
+
+Use the CampusOne logo supplied by the user if available. If it is unavailable, create a placeholder that can easily be replaced.
+
+The app icon concept should combine:
+
+
+
+
+
+A graduation cap.
+
+
+
+A messaging bubble.
+
+
+
+A stylized C or C1 symbol.
+
+
+
+A modern blue-to-violet-to-magenta gradient.
+
+Do not use the college's official logo as the CampusOne logo. CampusOne is a separate product.
+
+2. TECHNOLOGY STACK
+
+Use a modern TypeScript-based monorepo.
+
+Web application
+
+
+
+
+
+Next.js
+
+
+
+React
+
+
+
+TypeScript
+
+
+
+App Router
+
+
+
+Tailwind CSS
+
+
+
+Accessible reusable UI components
+
+
+
+Responsive layouts
+
+
+
+TanStack Query where appropriate
+
+
+
+Socket.IO Client
+
+Mobile application
+
+Prepare the architecture for:
+
+
+
+
+
+React Native
+
+
+
+Expo
+
+
+
+TypeScript
+
+
+
+Expo Router
+
+
+
+Android
+
+
+
+iOS
+
+If the development environment supports mobile development, create the mobile application as part of the monorepo.
+
+Otherwise, structure the shared packages and backend so the mobile application can be developed without rebuilding the backend.
+
+Backend
+
+
+
+
+
+NestJS
+
+
+
+TypeScript
+
+
+
+REST API
+
+
+
+Socket.IO
+
+
+
+Modular architecture
+
+Database
+
+
+
+
+
+PostgreSQL
+
+
+
+Prisma ORM
+
+Cache and background jobs
+
+
+
+
+
+Redis
+
+
+
+BullMQ
+
+File storage
+
+
+
+
+
+S3-compatible object storage
+
+Authentication
+
+Implement secure email-based authentication with college verification.
+
+Use secure session management.
+
+Deployment
+
+
+
+
+
+Web: Vercel
+
+
+
+Backend: Managed container hosting
+
+
+
+Database: Managed PostgreSQL
+
+
+
+Redis: Managed Redis
+
+
+
+Storage: S3-compatible object storage
+
+
+
+Source control: GitHub
+
+Use appropriate environment variables.
+
+Do not expose secrets in frontend code.
+
+3. MONOREPO STRUCTURE
+
+Create a monorepo similar to:
+
+campusone/
+
+apps/
+
+web/
+    app/
+    components/
+    features/
+    hooks/
+    lib/
+    public/
+
+mobile/
+    app/
+    components/
+    features/
+    hooks/
+    lib/
+    assets/
+
+api/
+    src/
+        auth/
+        users/
+        colleges/
+        connections/
+        conversations/
+        messages/
+        statuses/
+        groups/
+        media/
+        notifications/
+        devices/
+        admin/
+        privacy/
+        moderation/
+
+worker/
+    src/
+
+packages/
+
+types/
+validation/
+api-client/
+config/
+design-tokens/
+
+prisma/
+
+schema.prisma
+migrations/
+
+docs/
+
+architecture.md
+api.md
+database.md
+deployment.md
+security.md
+
+Use pnpm workspaces and Turborepo if appropriate.
+
+Create clean, maintainable, reusable code.
+
+4. REGISTRATION AND AUTHENTICATION
+
+Create a complete authentication system.
+
+The registration screen should include:
+
+
+
+
+
+Username.
+
+
+
+Name.
+
+
+
+College email ID.
+
+
+
+Account type selection:
+
+
+
+
+
+Student
+
+
+
+Faculty
+
+Registration flow:
+
+
+
+
+
+User enters username.
+
+
+
+User enters real name.
+
+
+
+User enters college email.
+
+
+
+User selects Student or Faculty.
+
+
+
+User submits registration.
+
+
+
+Backend validates account eligibility and college.
+
+
+
+Email verification code is sent.
+
+
+
+User verifies the email.
+
+
+
+User completes the required student or faculty verification.
+
+
+
+User enters CampusOne.
+
+Username requirements:
+
+
+
+
+
+Unique.
+
+
+
+Searchable.
+
+
+
+Validated.
+
+
+
+Support appropriate characters.
+
+
+
+Allow username changes subject to restrictions.
+
+Name privacy:
+
+
+
+
+
+Real name should be hidden by default.
+
+
+
+Username should be the primary visible identity.
+
+
+
+Users should be able to choose whether their name is displayed.
+
+College email:
+
+
+
+
+
+Must be verified.
+
+
+
+Must be associated with an approved college.
+
+
+
+Must not be publicly exposed.
+
+Student verification:
+
+
+
+
+
+College.
+
+
+
+Branch or department.
+
+
+
+Enrollment number.
+
+
+
+Semester or academic year, if required.
+
+
+
+Verification status.
+
+Faculty verification:
+
+
+
+
+
+College.
+
+
+
+Department.
+
+
+
+Faculty status.
+
+
+
+Verification status.
+
+Do not allow users to grant themselves faculty or administrator permissions.
+
+Implement account recovery.
+
+Implement secure session management.
+
+Implement logout.
+
+Implement session revocation.
+
+Implement rate limits for login, email verification, recovery, and registration.
+
+5. MAIN APPLICATION NAVIGATION
+
+Create a modern application shell.
+
+The primary navigation should include four main sections:
+
+
+
+
+
+Chat
+
+
+
+Updates
+
+
+
+Groups
+
+
+
+You
+
+On desktop, use a sidebar navigation.
+
+On mobile, use a bottom navigation bar.
+
+The UI should adapt appropriately to smaller screens.
+
+Use responsive layouts, loading states, empty states, error states, skeletons, and clear user feedback.
+
+6. CHAT MODULE
+
+Create a complete private messaging system.
+
+Chat screen
+
+Display:
+
+
+
+
+
+Conversation list.
+
+
+
+Profile pictures.
+
+
+
+Username.
+
+
+
+Last message.
+
+
+
+Last message timestamp.
+
+
+
+Unread count.
+
+
+
+Online indicator, subject to privacy.
+
+
+
+Search chats.
+
+
+
+Pinned conversations.
+
+
+
+Archived conversations.
+
+Selecting a conversation should open the chat.
+
+On desktop, show the conversation list and chat simultaneously.
+
+On mobile, open the conversation as a separate screen.
+
+Messaging features
+
+Implement:
+
+
+
+
+
+Text messages.
+
+
+
+Image messages.
+
+
+
+Document messages.
+
+
+
+File attachments.
+
+
+
+Reply to messages.
+
+
+
+Emoji reactions.
+
+
+
+Edit messages.
+
+
+
+Delete messages.
+
+
+
+Message timestamps.
+
+
+
+Typing indicators.
+
+
+
+Delivery status.
+
+
+
+Read receipts.
+
+
+
+Unread counts.
+
+
+
+Conversation search.
+
+
+
+Message search.
+
+
+
+Message pagination.
+
+
+
+Reconnection synchronization.
+
+Create a reliable message persistence system.
+
+Messages should be saved in the database before being acknowledged as successfully persisted.
+
+Conversation actions
+
+Each conversation should support:
+
+
+
+
+
+Pin.
+
+
+
+Unpin.
+
+
+
+Archive.
+
+
+
+Unarchive.
+
+
+
+Mute.
+
+
+
+Unmute.
+
+
+
+Delete conversation from the user's chat list.
+
+
+
+Block user.
+
+
+
+Report user.
+
+These actions should be user-specific where appropriate.
+
+Deleting a conversation from one user's list should not automatically delete the other user's copy.
+
+Chat interface
+
+Design a modern messaging UI.
+
+Include:
+
+
+
+
+
+Message bubbles.
+
+
+
+Responsive layout.
+
+
+
+Conversation header.
+
+
+
+Profile picture.
+
+
+
+Username.
+
+
+
+Online status, if enabled.
+
+
+
+Message composer.
+
+
+
+Emoji selector.
+
+
+
+Attachment menu.
+
+
+
+Send button.
+
+
+
+Reply preview.
+
+
+
+Typing indicator.
+
+7. CONNECTIONS MODULE
+
+Create a Connections feature accessible from Chat.
+
+Users should be able to search for students and faculty from their college.
+
+Search by:
+
+
+
+
+
+Username.
+
+
+
+Enrollment number.
+
+
+
+Department.
+
+
+
+Branch.
+
+
+
+Faculty or student category, when appropriate.
+
+Enrollment-number searches must not expose enrollment numbers publicly.
+
+Implement:
+
+
+
+
+
+Search.
+
+
+
+Connection requests.
+
+
+
+Accept request.
+
+
+
+Reject request.
+
+
+
+Cancel request.
+
+
+
+Remove connection.
+
+
+
+Block user.
+
+
+
+Connection list.
+
+
+
+Pending requests.
+
+
+
+Privacy controls.
+
+Search should be restricted to eligible users.
+
+Avoid exposing personal data through search APIs.
+
+Users should be able to open a discovered profile and initiate a connection request or conversation based on their privacy settings.
+
+8. UPDATES MODULE
+
+Create a complete college-oriented status and updates system.
+
+The Updates screen should include:
+
+
+
+
+
+My Status.
+
+
+
+Faculty Updates.
+
+
+
+Your Branch Updates.
+
+
+
+Central Updates.
+
+My Status
+
+Allow users to:
+
+
+
+
+
+Create text statuses.
+
+
+
+Upload image statuses.
+
+
+
+Upload video statuses.
+
+
+
+Delete statuses.
+
+
+
+View their statuses.
+
+
+
+View status viewers, subject to privacy settings.
+
+
+
+Set status visibility.
+
+
+
+Create multiple status updates.
+
+Statuses should expire after 24 hours by default.
+
+Expiration should be enforced by the backend.
+
+Status audience types
+
+Implement:
+
+Connections
+
+Only eligible connected users can view the status.
+
+Branch
+
+Status is visible to eligible users from the author's branch within the college.
+
+Connections + Branch
+
+Status is visible to the author's connections and eligible users from the branch, subject to blocking and other privacy restrictions.
+
+Central
+
+Status is visible to eligible users across the college.
+
+Central status permissions must be configurable.
+
+Faculty Updates
+
+Create a separate feed for faculty-created updates.
+
+Do not automatically label every faculty status as an official college announcement.
+
+Distinguish:
+
+
+
+
+
+Faculty personal status.
+
+
+
+Official college announcement.
+
+Branch Updates
+
+Display relevant statuses based on the authenticated user's college and branch.
+
+Central Updates
+
+Display college-wide statuses that the user is authorized to see.
+
+Status viewer
+
+Create a modern status viewer.
+
+Include:
+
+
+
+
+
+Status progress indicator.
+
+
+
+Image or video display.
+
+
+
+Username.
+
+
+
+Timestamp.
+
+
+
+Navigation between status items.
+
+
+
+Replies or reactions, if implemented.
+
+
+
+Visibility rules.
+
+Implement status retrieval and authorization on the backend.
+
+Never rely on frontend hiding to enforce privacy.
+
+9. GROUP MODULE
+
+Create a fully functional group system.
+
+Students and faculty should be able to create groups subject to eligibility and platform policies.
+
+Group sections
+
+Create:
+
+My Groups
+
+Groups the user has joined.
+
+Requested Groups
+
+Groups the user has requested to join.
+
+Discover Groups
+
+Search groups by:
+
+
+
+
+
+Group name.
+
+
+
+Branch.
+
+
+
+Department.
+
+
+
+Semester.
+
+
+
+Subject.
+
+
+
+Category.
+
+Create Group
+
+Allow users to create a group.
+
+Group creation fields
+
+
+
+
+
+Group name.
+
+
+
+Group picture.
+
+
+
+Description.
+
+
+
+Category.
+
+
+
+Branch restriction.
+
+
+
+Department restriction.
+
+
+
+Semester restriction.
+
+
+
+Privacy.
+
+
+
+Join policy.
+
+
+
+Group admins.
+
+Group types
+
+Support:
+
+
+
+
+
+Public college groups.
+
+
+
+Private groups.
+
+
+
+Branch groups.
+
+
+
+Academic groups.
+
+
+
+Student communities.
+
+
+
+Clubs.
+
+
+
+Faculty groups.
+
+Group membership
+
+Implement:
+
+
+
+
+
+Join public groups.
+
+
+
+Request to join private groups.
+
+
+
+Approve requests.
+
+
+
+Reject requests.
+
+
+
+Cancel requests.
+
+
+
+Invite members.
+
+
+
+Remove members.
+
+
+
+Leave groups.
+
+
+
+Manage admins.
+
+
+
+Group roles.
+
+Group chat
+
+Implement:
+
+
+
+
+
+Text messaging.
+
+
+
+Images.
+
+
+
+Documents.
+
+
+
+Message replies.
+
+
+
+Reactions.
+
+
+
+Typing indicators.
+
+
+
+Read and delivery receipts where appropriate.
+
+
+
+Group notifications.
+
+
+
+Member management.
+
+Only authorized members should be able to read group messages.
+
+10. PROFILE MODULE
+
+Create a profile and account settings section.
+
+Display:
+
+
+
+
+
+Profile picture.
+
+
+
+Username.
+
+
+
+Name visibility.
+
+
+
+Account type.
+
+
+
+College.
+
+
+
+Branch or department, subject to privacy.
+
+Implement:
+
+Edit Profile
+
+
+
+
+
+Username.
+
+
+
+Profile picture.
+
+
+
+Display name.
+
+
+
+About or bio, if supported.
+
+
+
+Name visibility.
+
+Privacy
+
+
+
+
+
+Status privacy.
+
+
+
+Online visibility.
+
+
+
+Read receipts.
+
+
+
+Profile visibility.
+
+
+
+Connection privacy.
+
+
+
+Blocked users.
+
+Linked Devices
+
+Display:
+
+
+
+
+
+Device name.
+
+
+
+Device type.
+
+
+
+Last active time.
+
+
+
+Current device indicator.
+
+
+
+Session status.
+
+Allow users to revoke sessions.
+
+Notification settings
+
+Allow users to configure:
+
+
+
+
+
+Direct message notifications.
+
+
+
+Group notifications.
+
+
+
+Status notifications.
+
+
+
+Connection requests.
+
+
+
+Official announcements.
+
+
+
+Notification previews.
+
+
+
+Muted conversations.
+
+Account
+
+Implement:
+
+
+
+
+
+Account recovery.
+
+
+
+Logout.
+
+
+
+Account deletion.
+
+
+
+Privacy policy.
+
+
+
+Terms of service.
+
+11. NOTIFICATION SYSTEM
+
+Implement a unified notification system.
+
+Notifications should include:
+
+
+
+
+
+New messages.
+
+
+
+Connection requests.
+
+
+
+Connection accepted.
+
+
+
+Group join requests.
+
+
+
+Group request approvals.
+
+
+
+Group messages.
+
+
+
+Faculty updates.
+
+
+
+Relevant status updates.
+
+
+
+Central announcements.
+
+Create an in-app notifications page.
+
+Include:
+
+
+
+
+
+Read and unread state.
+
+
+
+Mark as read.
+
+
+
+Mark all as read.
+
+
+
+Notification preferences.
+
+
+
+Notification pagination.
+
+Prepare integration with:
+
+
+
+
+
+Firebase Cloud Messaging.
+
+
+
+Apple Push Notification service.
+
+Implement push notifications when credentials and configurations are available.
+
+Do not expose message content in push notifications when the user's preferences prohibit it.
+
+12. DATABASE DESIGN
+
+Use PostgreSQL with Prisma.
+
+Create a normalized database schema.
+
+Include at minimum:
+
+Colleges
+
+College domains
+
+Departments
+
+Branches
+
+Users
+
+Student profiles
+
+Faculty profiles
+
+Verification records
+
+Connections
+
+Connection requests
+
+Conversations
+
+Conversation members
+
+Messages
+
+Message receipts
+
+Message reactions
+
+Media files
+
+Statuses
+
+Status audience rules
+
+Status views
+
+Groups
+
+Group members
+
+Group join requests
+
+Group invitations
+
+Blocked users
+
+User devices
+
+Notification preferences
+
+Notifications
+
+Reports
+
+Audit logs
+
+Sessions or refresh tokens, depending on the authentication architecture.
+
+Implement:
+
+
+
+
+
+Foreign keys.
+
+
+
+Indexes.
+
+
+
+Unique constraints.
+
+
+
+Appropriate transactions.
+
+
+
+Pagination.
+
+
+
+Migration files.
+
+
+
+Data validation.
+
+Avoid storing large media files in PostgreSQL.
+
+Store media metadata in the database and actual files in object storage.
+
+13. BACKEND API
+
+Create a REST API.
+
+Organize routes into modules.
+
+Example endpoints:
+
+Authentication
+
+POST /auth/register
+
+POST /auth/verify-email
+
+POST /auth/login
+
+POST /auth/logout
+
+POST /auth/refresh
+
+POST /auth/recovery
+
+Users
+
+GET /users/me
+
+PATCH /users/me
+
+GET /users/search
+
+GET /users/:id
+
+Connections
+
+GET /connections
+
+GET /connections/requests
+
+POST /connections/request
+
+POST /connections/:id/accept
+
+POST /connections/:id/reject
+
+DELETE /connections/:id
+
+Conversations
+
+GET /conversations
+
+POST /conversations
+
+GET /conversations/:id
+
+GET /conversations/:id/messages
+
+PATCH /conversations/:id/preferences
+
+POST /conversations/:id/archive
+
+POST /conversations/:id/pin
+
+Messages
+
+POST /messages
+
+PATCH /messages/:id
+
+DELETE /messages/:id
+
+POST /messages/:id/reactions
+
+POST /messages/:id/read
+
+Statuses
+
+POST /statuses
+
+GET /statuses/feed
+
+GET /statuses/:id
+
+DELETE /statuses/:id
+
+POST /statuses/:id/view
+
+Groups
+
+POST /groups
+
+GET /groups
+
+GET /groups/discover
+
+GET /groups/:id
+
+POST /groups/:id/join
+
+POST /groups/:id/requests
+
+POST /groups/:id/approve
+
+POST /groups/:id/reject
+
+POST /groups/:id/messages
+
+Notifications
+
+GET /notifications
+
+PATCH /notifications/:id/read
+
+PATCH /notifications/read-all
+
+Devices
+
+GET /devices
+
+DELETE /devices/:id
+
+Privacy
+
+GET /privacy
+
+PATCH /privacy
+
+Moderation
+
+POST /reports
+
+GET /blocked-users
+
+POST /blocked-users
+
+DELETE /blocked-users/:id
+
+Use DTOs and validation.
+
+Validate request data.
+
+Use authentication guards and authorization policies.
+
+Do not trust IDs or permissions sent by clients.
+
+Document API endpoints.
+
+14. WEBSOCKET ARCHITECTURE
+
+Implement Socket.IO.
+
+Create authenticated connections.
+
+Implement events for:
+
+
+
+
+
+Message sending.
+
+
+
+Message receiving.
+
+
+
+Message delivery.
+
+
+
+Read receipts.
+
+
+
+Typing indicators.
+
+
+
+Presence.
+
+
+
+Conversation synchronization.
+
+
+
+Group messaging.
+
+
+
+Notifications.
+
+Use a consistent event contract.
+
+Example client events:
+
+message:send
+
+message:read
+
+typing:start
+
+typing:stop
+
+conversation:join
+
+conversation:leave
+
+Example server events:
+
+message:new
+
+message:updated
+
+message:deleted
+
+message:read_receipt
+
+typing:updated
+
+presence:updated
+
+notification:new
+
+Authenticate WebSocket connections.
+
+Validate conversation and group membership.
+
+Prevent users from joining unauthorized rooms.
+
+Implement reconnection behavior and message synchronization.
+
+Use Redis-backed Socket.IO infrastructure when horizontal scaling requires it.
+
+15. MEDIA UPLOAD SYSTEM
+
+Implement a media upload architecture using private object storage.
+
+Support:
+
+
+
+
+
+Images.
+
+
+
+Documents.
+
+
+
+Videos, where permitted.
+
+Use signed upload URLs.
+
+Validate:
+
+
+
+
+
+File size.
+
+
+
+File type.
+
+
+
+Permissions.
+
+
+
+Upload ownership.
+
+Create media metadata records.
+
+Implement:
+
+
+
+
+
+Image resizing.
+
+
+
+Thumbnails.
+
+
+
+File validation.
+
+
+
+Upload progress.
+
+
+
+Error handling.
+
+Use expiring signed URLs for private media access.
+
+Do not expose storage credentials to frontend applications.
+
+16. SECURITY REQUIREMENTS
+
+Implement:
+
+
+
+
+
+HTTPS.
+
+
+
+Secure authentication.
+
+
+
+Password hashing.
+
+
+
+Secure session management.
+
+
+
+Rate limiting.
+
+
+
+Input validation.
+
+
+
+Authorization checks.
+
+
+
+Protection against SQL injection.
+
+
+
+Protection against cross-site scripting.
+
+
+
+CSRF protection where applicable.
+
+
+
+Secure cookies.
+
+
+
+Refresh token rotation where applicable.
+
+
+
+Session revocation.
+
+
+
+File validation.
+
+
+
+Private media access.
+
+
+
+Privacy-aware search.
+
+
+
+Block enforcement.
+
+
+
+Account recovery.
+
+
+
+Logging.
+
+
+
+Error monitoring.
+
+Implement security controls on the backend.
+
+Never rely on UI restrictions as the only authorization mechanism.
+
+Do not claim that CampusOne is end-to-end encrypted unless genuine end-to-end encryption has been implemented.
+
+Do not store secrets in source code.
+
+Use environment variables.
+
+17. ADMINISTRATION PANEL
+
+Create an administration dashboard.
+
+Administrator functionality:
+
+
+
+
+
+Manage colleges.
+
+
+
+Manage college domains.
+
+
+
+Manage branches.
+
+
+
+Manage departments.
+
+
+
+Verify students.
+
+
+
+Verify faculty.
+
+
+
+Suspend accounts.
+
+
+
+Reactivate accounts.
+
+
+
+Manage official announcements.
+
+
+
+Review reports.
+
+
+
+Moderate reported content.
+
+
+
+View audit logs.
+
+
+
+Manage platform settings.
+
+Administrator permissions must be enforced on the backend.
+
+Do not grant administrator access through frontend role selection.
+
+Use audit logging for sensitive administrative actions.
+
+18. UI/UX DESIGN REQUIREMENTS
+
+The UI should look like a modern communication application.
+
+Do not create a generic dashboard with excessive cards.
+
+Design a polished, functional, intuitive interface.
+
+Use:
+
+
+
+
+
+Modern typography.
+
+
+
+Consistent spacing.
+
+
+
+Rounded corners.
+
+
+
+Subtle borders.
+
+
+
+Smooth transitions.
+
+
+
+Clean icons.
+
+
+
+Accessible contrast.
+
+
+
+Responsive layouts.
+
+
+
+Thoughtful empty states.
+
+
+
+Loading skeletons.
+
+
+
+Error states.
+
+
+
+Toast notifications.
+
+
+
+Modal dialogs.
+
+
+
+Confirmation dialogs.
+
+Use the CampusOne color system.
+
+The interface should feel appropriate for students aged 18+ and faculty.
+
+Do not overuse gradients.
+
+Use gradients selectively for branding and key elements.
+
+Provide light mode and dark mode.
+
+Desktop
+
+Use a modern sidebar and content layout.
+
+Mobile
+
+Use mobile-first layouts.
+
+Use a bottom navigation bar.
+
+Keep interactions comfortable for touch screens.
+
+Ensure the app works well on small screens.
+
+19. PERFORMANCE REQUIREMENTS
+
+Implement:
+
+
+
+
+
+Pagination.
+
+
+
+Lazy loading.
+
+
+
+Efficient database queries.
+
+
+
+Appropriate indexes.
+
+
+
+Image optimization.
+
+
+
+API response validation.
+
+
+
+Rate limiting.
+
+
+
+Cache where appropriate.
+
+
+
+Efficient WebSocket events.
+
+
+
+Reconnection synchronization.
+
+
+
+Background processing.
+
+
+
+Query optimization.
+
+Avoid loading entire conversation histories at once.
+
+Avoid loading every group or status at once.
+
+20. TESTING
+
+Implement automated tests.
+
+Unit tests
+
+Test:
+
+
+
+
+
+Authentication.
+
+
+
+Permissions.
+
+
+
+Connections.
+
+
+
+Blocking.
+
+
+
+Messaging.
+
+
+
+Status visibility.
+
+
+
+Group membership.
+
+
+
+Privacy rules.
+
+Integration tests
+
+Test:
+
+
+
+
+
+Registration.
+
+
+
+Email verification.
+
+
+
+Message persistence.
+
+
+
+Message authorization.
+
+
+
+Group joining.
+
+
+
+Status visibility.
+
+
+
+Notification preferences.
+
+End-to-end tests
+
+Test:
+
+
+
+
+
+Registration and login.
+
+
+
+Creating a conversation.
+
+
+
+Sending messages.
+
+
+
+Searching for connections.
+
+
+
+Creating a status.
+
+
+
+Creating a group.
+
+
+
+Joining a group.
+
+
+
+Changing privacy settings.
+
+
+
+Revoking a linked device.
+
+Test unauthorized access.
+
+Test blocked-user behavior.
+
+Test mobile responsiveness.
+
+21. DEPLOYMENT
+
+Prepare the project for deployment.
+
+Web
+
+Deploy Next.js to Vercel.
+
+Configure:
+
+
+
+
+
+Domain.
+
+
+
+Environment variables.
+
+
+
+Production build.
+
+
+
+Automatic deployment.
+
+
+
+Preview deployments.
+
+Backend
+
+Deploy the NestJS backend to a managed container service.
+
+The backend must support persistent WebSocket connections.
+
+Configure:
+
+
+
+
+
+Environment variables.
+
+
+
+Database connection.
+
+
+
+Redis.
+
+
+
+Object storage.
+
+
+
+Worker processes.
+
+
+
+Logging.
+
+
+
+Health checks.
+
+Database
+
+Use managed PostgreSQL.
+
+Configure:
+
+
+
+
+
+Backups.
+
+
+
+Migration strategy.
+
+
+
+Access control.
+
+
+
+Monitoring.
+
+Mobile
+
+Prepare the Expo application for:
+
+
+
+
+
+Android builds.
+
+
+
+iOS builds.
+
+
+
+Testing.
+
+
+
+App store distribution.
+
+Create deployment documentation.
+
+22. ENVIRONMENT VARIABLES
+
+Create an .env.example file.
+
+Include placeholders for:
+
+DATABASE_URL=
+
+REDIS_URL=
+
+JWT_SECRET=
+
+SESSION_SECRET=
+
+EMAIL_PROVIDER_API_KEY=
+
+EMAIL_FROM=
+
+S3_ENDPOINT=
+
+S3_BUCKET=
+
+S3_ACCESS_KEY=
+
+S3_SECRET_KEY=
+
+S3_REGION=
+
+FCM_CONFIGURATION=
+
+APNS_CONFIGURATION=
+
+NEXT_PUBLIC_API_URL=
+
+NEXT_PUBLIC_SOCKET_URL=
+
+Do not include real credentials.
+
+Clearly document which variables are required and which are optional.
+
+Never expose backend secrets as public frontend environment variables.
+
+23. DEVELOPMENT INSTRUCTIONS
+
+Follow these development instructions strictly:
+
+
+
+
+
+Build actual functionality rather than static screens.
+
+
+
+Do not leave buttons without actions.
+
+
+
+Do not use mock data in production functionality.
+
+
+
+Do not fake authentication.
+
+
+
+Do not fake message persistence.
+
+
+
+Do not fake real-time messaging.
+
+
+
+Do not fake status visibility.
+
+
+
+Do not fake group membership.
+
+
+
+Do not fake notifications.
+
+
+
+Implement backend authorization.
+
+
+
+Create database migrations.
+
+
+
+Implement validation.
+
+
+
+Create loading states.
+
+
+
+Create empty states.
+
+
+
+Create error states.
+
+
+
+Make interfaces responsive.
+
+
+
+Write maintainable TypeScript.
+
+
+
+Reuse components where appropriate.
+
+
+
+Document setup.
+
+
+
+Document deployment.
+
+
+
+Include tests for critical features.
+
+
+
+Never expose private user data.
+
+
+
+Never claim an external integration works without credentials and successful testing.
+
+
+
+Use sensible defaults when nonessential details are unspecified.
+
+
+
+Do not stop after creating the landing page.
+
+If the project is too large to complete in one pass, implement it in clearly defined phases, preserving the architecture and existing code.
+
+Do not discard working functionality when adding new features.
+
+24. IMPLEMENTATION ORDER
+
+Build the application in this order:
+
+PHASE 1
+
+
+
+
+
+Repository setup.
+
+
+
+Monorepo setup.
+
+
+
+Web frontend.
+
+
+
+Backend.
+
+
+
+Database.
+
+
+
+Authentication.
+
+
+
+College verification.
+
+
+
+Profiles.
+
+PHASE 2
+
+
+
+
+
+Conversations.
+
+
+
+Messages.
+
+
+
+WebSocket messaging.
+
+
+
+Chat list.
+
+
+
+Message persistence.
+
+
+
+Chat preferences.
+
+PHASE 3
+
+
+
+
+
+Connections.
+
+
+
+User search.
+
+
+
+Connection requests.
+
+
+
+Blocking.
+
+
+
+Privacy.
+
+PHASE 4
+
+
+
+
+
+Status creation.
+
+
+
+Status feed.
+
+
+
+Status audiences.
+
+
+
+Branch feed.
+
+
+
+Central feed.
+
+
+
+Faculty feed.
+
+PHASE 5
+
+
+
+
+
+Groups.
+
+
+
+Group discovery.
+
+
+
+Group joining.
+
+
+
+Group requests.
+
+
+
+Group messaging.
+
+
+
+Group administration.
+
+PHASE 6
+
+
+
+
+
+Notifications.
+
+
+
+Push notifications.
+
+
+
+Linked devices.
+
+
+
+Profile settings.
+
+
+
+Media upload.
+
+PHASE 7
+
+
+
+
+
+Administration.
+
+
+
+Moderation.
+
+
+
+Reporting.
+
+
+
+Security testing.
+
+
+
+Performance optimization.
+
+PHASE 8
+
+
+
+
+
+Mobile application.
+
+
+
+Android testing.
+
+
+
+iOS testing.
+
+
+
+Deployment.
+
+
+
+Production launch preparation.
+
+25. FINAL DELIVERABLES
+
+The completed project should include:
+
+
+
+
+
+Fully working web application.
+
+
+
+Backend API.
+
+
+
+Database schema.
+
+
+
+Database migrations.
+
+
+
+Authentication system.
+
+
+
+College verification.
+
+
+
+Student and faculty profiles.
+
+
+
+Private messaging.
+
+
+
+Connections.
+
+
+
+Status and Updates.
+
+
+
+Group creation and group messaging.
+
+
+
+Privacy controls.
+
+
+
+Linked devices.
+
+
+
+Notification system.
+
+
+
+Media upload.
+
+
+
+Administration panel.
+
+
+
+Moderation system.
+
+
+
+Responsive design.
+
+
+
+Mobile application architecture.
+
+
+
+Android build configuration.
+
+
+
+iOS build configuration.
+
+
+
+Automated tests.
+
+
+
+Environment variable template.
+
+
+
+Setup instructions.
+
+
+
+Deployment instructions.
+
+
+
+Security documentation.
+
+
+
+API documentation.
+
+
+
+Database documentation.
+
+Build CampusOne as a cohesive application with a consistent design, shared backend, reliable database, and real functionality.
+
+Start by inspecting the available development environment.
+
+Then create the project structure, install the necessary dependencies, establish the database architecture, and implement the application in the defined phases.
+
+Prioritize functionality, security, maintainability, and excellent user experience.
+
+The product is CampusOne.
+
+One Campus. One Community.

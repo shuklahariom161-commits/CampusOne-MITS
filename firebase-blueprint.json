@@ -1,0 +1,391 @@
+{
+  "entities": {
+    "CollegeEntity": {
+      "title": "College",
+      "description": "Approved college institution with allowed email domains, branches, and departments.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "shortName": { "type": "string" },
+        "domains": { "type": "array" },
+        "branches": { "type": "array" },
+        "departments": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "shortName", "domains", "branches", "departments", "createdAt"]
+    },
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Private authenticated user record containing PII, verification state, and privacy/notification settings.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "username": { "type": "string" },
+        "realName": { "type": "string" },
+        "email": { "type": "string" },
+        "collegeEmail": { "type": "string" },
+        "collegeEmailVerified": { "type": "boolean" },
+        "accountType": { "type": "string", "enum": ["STUDENT", "FACULTY"] },
+        "collegeId": { "type": "string" },
+        "collegeName": { "type": "string" },
+        "branch": { "type": "string" },
+        "department": { "type": "string" },
+        "semester": { "type": "string" },
+        "enrollmentNumber": { "type": "string" },
+        "facultyDesignation": { "type": "string" },
+        "verificationStatus": { "type": "string", "enum": ["PENDING", "VERIFIED", "ADMIN_VERIFIED", "REJECTED"] },
+        "showRealName": { "type": "boolean" },
+        "bio": { "type": "string" },
+        "avatarBase64": { "type": "string" },
+        "onlineVisibility": { "type": "string", "enum": ["EVERYONE", "CONNECTIONS", "NOBODY"] },
+        "readReceiptsEnabled": { "type": "boolean" },
+        "profileVisibility": { "type": "string", "enum": ["CAMPUS", "CONNECTIONS", "PRIVATE"] },
+        "connectionPrivacy": { "type": "string", "enum": ["EVERYONE", "SAME_BRANCH", "NOBODY"] },
+        "statusPrivacy": { "type": "string", "enum": ["CONNECTIONS", "BRANCH", "CONNECTIONS_AND_BRANCH", "CENTRAL"] },
+        "notifyDm": { "type": "boolean" },
+        "notifyGroups": { "type": "boolean" },
+        "notifyStatuses": { "type": "boolean" },
+        "notifyConnections": { "type": "boolean" },
+        "notifyAnnouncements": { "type": "boolean" },
+        "notifyPreviews": { "type": "boolean" },
+        "role": { "type": "string", "enum": ["USER", "ADMIN"] },
+        "accountSuspended": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "username", "realName", "email", "collegeEmail", "collegeEmailVerified", "accountType", "collegeId", "collegeName", "verificationStatus", "showRealName", "role", "accountSuspended", "createdAt", "updatedAt"]
+    },
+    "DirectoryProfile": {
+      "title": "DirectoryProfile",
+      "description": "Privacy-safe public campus directory profile without private email or raw enrollment number.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "username": { "type": "string" },
+        "usernameLower": { "type": "string" },
+        "visibleName": { "type": "string" },
+        "showRealName": { "type": "boolean" },
+        "accountType": { "type": "string", "enum": ["STUDENT", "FACULTY"] },
+        "collegeId": { "type": "string" },
+        "collegeName": { "type": "string" },
+        "branch": { "type": "string" },
+        "department": { "type": "string" },
+        "semester": { "type": "string" },
+        "facultyDesignation": { "type": "string" },
+        "enrollmentLookupHash": { "type": "string" },
+        "verificationStatus": { "type": "string", "enum": ["PENDING", "VERIFIED", "ADMIN_VERIFIED", "REJECTED"] },
+        "bio": { "type": "string" },
+        "avatarBase64": { "type": "string" },
+        "onlineNow": { "type": "boolean" },
+        "onlineVisibility": { "type": "string" },
+        "readReceiptsEnabled": { "type": "boolean" },
+        "profileVisibility": { "type": "string" },
+        "connectionPrivacy": { "type": "string" },
+        "accountSuspended": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "username", "usernameLower", "visibleName", "showRealName", "accountType", "collegeId", "collegeName", "verificationStatus", "accountSuspended", "createdAt", "updatedAt"]
+    },
+    "LinkedDevice": {
+      "title": "LinkedDevice",
+      "description": "User device session metadata supporting session revocation.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "deviceName": { "type": "string" },
+        "deviceType": { "type": "string" },
+        "platform": { "type": "string" },
+        "sessionActive": { "type": "boolean" },
+        "lastActiveAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "deviceName", "deviceType", "platform", "sessionActive", "lastActiveAt", "createdAt", "updatedAt"]
+    },
+    "BlockedUser": {
+      "title": "BlockedUser",
+      "description": "User-specific block entry.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "blockedUid": { "type": "string" },
+        "blockedUsername": { "type": "string" },
+        "reason": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "blockedUid", "blockedUsername", "createdAt"]
+    },
+    "AppNotification": {
+      "title": "AppNotification",
+      "description": "Unified in-app notification for messages, connections, groups, and announcements.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "type": { "type": "string" },
+        "title": { "type": "string" },
+        "body": { "type": "string" },
+        "actorUid": { "type": "string" },
+        "actorUsername": { "type": "string" },
+        "targetId": { "type": "string" },
+        "readFlag": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "type", "title", "body", "actorUid", "actorUsername", "readFlag", "createdAt", "updatedAt"]
+    },
+    "ConnectionRequest": {
+      "title": "ConnectionRequest",
+      "description": "Campus connection request and active connection link between two users.",
+      "type": "object",
+      "properties": {
+        "fromUid": { "type": "string" },
+        "fromUsername": { "type": "string" },
+        "fromAccountType": { "type": "string" },
+        "fromBranch": { "type": "string" },
+        "toUid": { "type": "string" },
+        "toUsername": { "type": "string" },
+        "toAccountType": { "type": "string" },
+        "toBranch": { "type": "string" },
+        "collegeId": { "type": "string" },
+        "participantUids": { "type": "array" },
+        "status": { "type": "string", "enum": ["PENDING", "ACCEPTED", "REJECTED", "CANCELLED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["fromUid", "fromUsername", "toUid", "toUsername", "collegeId", "participantUids", "status", "createdAt", "updatedAt"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "Private 1:1 conversation thread with user-specific preferences.",
+      "type": "object",
+      "properties": {
+        "participantUids": { "type": "array" },
+        "participantNames": { "type": "object" },
+        "participantTypes": { "type": "object" },
+        "collegeId": { "type": "string" },
+        "lastMessageText": { "type": "string" },
+        "lastMessageSenderUid": { "type": "string" },
+        "lastMessageType": { "type": "string" },
+        "lastMessageAt": { "type": "string", "format": "date-time" },
+        "pinnedBy": { "type": "array" },
+        "archivedBy": { "type": "array" },
+        "mutedBy": { "type": "array" },
+        "deletedBy": { "type": "array" },
+        "typingUids": { "type": "array" },
+        "unreadCounts": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["participantUids", "participantNames", "collegeId", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Message inside a private conversation with replies, reactions, edits, and receipts.",
+      "type": "object",
+      "properties": {
+        "conversationId": { "type": "string" },
+        "senderUid": { "type": "string" },
+        "senderUsername": { "type": "string" },
+        "participantUids": { "type": "array" },
+        "text": { "type": "string" },
+        "messageType": { "type": "string", "enum": ["TEXT", "IMAGE", "DOCUMENT"] },
+        "attachmentName": { "type": "string" },
+        "attachmentMime": { "type": "string" },
+        "mediaBase64": { "type": "string" },
+        "replyToMessageId": { "type": "string" },
+        "replyToPreview": { "type": "string" },
+        "reactions": { "type": "object" },
+        "readBy": { "type": "array" },
+        "deliveredTo": { "type": "array" },
+        "editedFlag": { "type": "boolean" },
+        "deletedFlag": { "type": "boolean" },
+        "deletedForUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["conversationId", "senderUid", "senderUsername", "participantUids", "text", "messageType", "editedFlag", "deletedFlag", "createdAt", "updatedAt"]
+    },
+    "CampusStatus": {
+      "title": "CampusStatus",
+      "description": "24-hour status update or official college announcement with audience rules.",
+      "type": "object",
+      "properties": {
+        "authorUid": { "type": "string" },
+        "authorUsername": { "type": "string" },
+        "authorAccountType": { "type": "string" },
+        "collegeId": { "type": "string" },
+        "branch": { "type": "string" },
+        "audience": { "type": "string", "enum": ["CONNECTIONS", "BRANCH", "CONNECTIONS_AND_BRANCH", "CENTRAL"] },
+        "announcementKind": { "type": "string", "enum": ["PERSONAL", "FACULTY_PERSONAL", "OFFICIAL_ANNOUNCEMENT"] },
+        "mediaType": { "type": "string", "enum": ["TEXT", "IMAGE", "VIDEO_LINK"] },
+        "text": { "type": "string" },
+        "backgroundColorHex": { "type": "string" },
+        "mediaBase64": { "type": "string" },
+        "viewerCount": { "type": "integer" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorUid", "authorUsername", "authorAccountType", "collegeId", "audience", "announcementKind", "mediaType", "text", "viewerCount", "expiresAt", "createdAt", "updatedAt"]
+    },
+    "StatusView": {
+      "title": "StatusView",
+      "description": "Status viewer tracking entry.",
+      "type": "object",
+      "properties": {
+        "statusId": { "type": "string" },
+        "authorUid": { "type": "string" },
+        "viewerUid": { "type": "string" },
+        "viewerUsername": { "type": "string" },
+        "reactionEmoji": { "type": "string" },
+        "viewedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["statusId", "authorUid", "viewerUid", "viewerUsername", "viewedAt"]
+    },
+    "CampusGroup": {
+      "title": "CampusGroup",
+      "description": "Academic, branch, club, or faculty group with join policies and roles.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "category": { "type": "string" },
+        "collegeId": { "type": "string" },
+        "branchRestriction": { "type": "string" },
+        "departmentRestriction": { "type": "string" },
+        "semesterRestriction": { "type": "string" },
+        "subject": { "type": "string" },
+        "privacy": { "type": "string", "enum": ["PUBLIC", "PRIVATE"] },
+        "joinPolicy": { "type": "string", "enum": ["OPEN", "APPROVAL_REQUIRED"] },
+        "creatorUid": { "type": "string" },
+        "adminUids": { "type": "array" },
+        "memberUids": { "type": "array" },
+        "pendingRequestUids": { "type": "array" },
+        "invitedUids": { "type": "array" },
+        "memberCount": { "type": "integer" },
+        "lastMessageText": { "type": "string" },
+        "lastMessageAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "category", "collegeId", "privacy", "joinPolicy", "creatorUid", "adminUids", "memberUids", "memberCount", "createdAt", "updatedAt"]
+    },
+    "GroupMessage": {
+      "title": "GroupMessage",
+      "description": "Message inside a campus group authorized for group members.",
+      "type": "object",
+      "properties": {
+        "groupId": { "type": "string" },
+        "senderUid": { "type": "string" },
+        "senderUsername": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "text": { "type": "string" },
+        "messageType": { "type": "string", "enum": ["TEXT", "IMAGE", "DOCUMENT"] },
+        "attachmentName": { "type": "string" },
+        "mediaBase64": { "type": "string" },
+        "replyToMessageId": { "type": "string" },
+        "replyToPreview": { "type": "string" },
+        "reactions": { "type": "object" },
+        "readBy": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["groupId", "senderUid", "senderUsername", "memberUids", "text", "messageType", "createdAt", "updatedAt"]
+    },
+    "ModerationReport": {
+      "title": "ModerationReport",
+      "description": "Safety and moderation report submitted by campus users.",
+      "type": "object",
+      "properties": {
+        "reporterUid": { "type": "string" },
+        "reporterUsername": { "type": "string" },
+        "targetType": { "type": "string" },
+        "targetId": { "type": "string" },
+        "targetLabel": { "type": "string" },
+        "reason": { "type": "string" },
+        "details": { "type": "string" },
+        "status": { "type": "string", "enum": ["OPEN", "REVIEWED", "DISMISSED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reporterUid", "reporterUsername", "targetType", "targetId", "reason", "status", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable administrative audit trail.",
+      "type": "object",
+      "properties": {
+        "adminUid": { "type": "string" },
+        "adminEmail": { "type": "string" },
+        "action": { "type": "string" },
+        "targetId": { "type": "string" },
+        "details": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["adminUid", "adminEmail", "action", "targetId", "details", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/colleges/{collegeId}": {
+      "schema": { "$ref": "#/entities/CollegeEntity" },
+      "description": "Approved colleges directory"
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "Private user account, verification, and settings"
+    },
+    "/directory_profiles/{userId}": {
+      "schema": { "$ref": "#/entities/DirectoryProfile" },
+      "description": "Privacy-safe public campus directory"
+    },
+    "/users/{userId}/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/LinkedDevice" },
+      "description": "User linked devices and sessions"
+    },
+    "/users/{userId}/blocked_users/{blockedUid}": {
+      "schema": { "$ref": "#/entities/BlockedUser" },
+      "description": "User block list"
+    },
+    "/users/{userId}/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/AppNotification" },
+      "description": "User in-app notifications"
+    },
+    "/connection_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/ConnectionRequest" },
+      "description": "Campus connection requests and accepted connections"
+    },
+    "/conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/Conversation" },
+      "description": "Private 1:1 conversations"
+    },
+    "/conversations/{conversationId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Private conversation messages"
+    },
+    "/statuses/{statusId}": {
+      "schema": { "$ref": "#/entities/CampusStatus" },
+      "description": "24-hour status updates and official announcements"
+    },
+    "/statuses/{statusId}/views/{viewerUid}": {
+      "schema": { "$ref": "#/entities/StatusView" },
+      "description": "Status viewer tracking"
+    },
+    "/groups/{groupId}": {
+      "schema": { "$ref": "#/entities/CampusGroup" },
+      "description": "Campus groups and communities"
+    },
+    "/groups/{groupId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/GroupMessage" },
+      "description": "Group chat messages"
+    },
+    "/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/ModerationReport" },
+      "description": "User and content moderation reports"
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Administrative audit log entries"
+    }
+  }
+}
