@@ -105,6 +105,19 @@ class CampusRepository(
         )
     }
 
+    fun observeUserConnections(uid: String): Flow<UserConnections?> = flow {
+        if (uid.isBlank()) return@flow
+        val path = "connections/$uid"
+        emitAll(
+            db.collection("connections").document(uid).snapshots()
+                .map { snap ->
+                    if (snap.exists()) snap.toObject(UserConnections::class.java, ServerTimestampBehavior.ESTIMATE)
+                    else null
+                }
+                .logFirestoreErrors(OperationType.GET, path, uid)
+        )
+    }
+
     fun observeBlockedUsers(uid: String): Flow<List<BlockedUser>> = flow {
         if (uid.isBlank()) return@flow
         val path = "users/$uid/blocked_users"
@@ -226,6 +239,7 @@ class CampusRepository(
         val enrollmentHash = if (accountType == AccountType.STUDENT) {
             CampusCrypto.enrollmentLookupHash(college.id, enrollmentNumber)
         } else ""
+        val emailHash = CampusCrypto.emailLookupHash(college.id, collegeEmail)
 
         val userPayload = mapOf(
             "userId" to uid,
@@ -276,9 +290,11 @@ class CampusRepository(
             "semester" to semester.trim().take(30),
             "facultyDesignation" to facultyDesignation.trim().take(60),
             "enrollmentLookupHash" to enrollmentHash,
+            "emailLookupHash" to emailHash,
             "verificationStatus" to verification,
             "bio" to "",
             "onlineNow" to true,
+            "lastSeenAt" to FieldValue.serverTimestamp(),
             "onlineVisibility" to OnlineVisibility.EVERYONE.name,
             "readReceiptsEnabled" to true,
             "profileVisibility" to ProfileVisibility.CAMPUS.name,
@@ -288,9 +304,16 @@ class CampusRepository(
             "updatedAt" to FieldValue.serverTimestamp()
         )
 
+        val connectionsPayload = mapOf(
+            "userId" to uid,
+            "connectedUserIds" to emptyList<String>(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+
         val batch = db.batch()
         batch.set(db.collection("users").document(uid), userPayload)
         batch.set(db.collection("directory_profiles").document(uid), directoryPayload)
+        batch.set(db.collection("connections").document(uid), connectionsPayload)
         batch.commit().await()
         registerCurrentDevice(uid)
         Result.success(Unit)
@@ -441,6 +464,7 @@ class CampusRepository(
                 "profileVisibility" to profileVisibility.name,
                 "connectionPrivacy" to connectionPrivacy.name,
                 "onlineNow" to (onlineVisibility != OnlineVisibility.NOBODY),
+                "lastSeenAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
         )
@@ -453,9 +477,61 @@ class CampusRepository(
         Result.failure(e)
     }
 
+    suspend fun updatePresence(online: Boolean, onlineVisibility: OnlineVisibility) {
+        val uid = auth.currentUser?.uid ?: return
+        try {
+            val effectiveOnline = online && onlineVisibility != OnlineVisibility.NOBODY
+            db.collection("directory_profiles").document(uid).update(
+                mapOf(
+                    "onlineNow" to effectiveOnline,
+                    "lastSeenAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Presence update is best-effort
+        }
+    }
+
+    suspend fun ensureConnectionsAndProfileHashes(account: UserAccount) {
+        val uid = auth.currentUser?.uid ?: return
+        if (uid != account.userId) return
+        try {
+            val connRef = db.collection("connections").document(uid)
+            val connSnap = connRef.get().await()
+            if (!connSnap.exists()) {
+                connRef.set(
+                    mapOf(
+                        "userId" to uid,
+                        "connectedUserIds" to emptyList<String>(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            val dirRef = db.collection("directory_profiles").document(uid)
+            val dirSnap = dirRef.get().await()
+            if (dirSnap.exists() && dirSnap.getString("emailLookupHash").isNullOrBlank() && account.collegeEmail.isNotBlank()) {
+                dirRef.update(
+                    mapOf(
+                        "emailLookupHash" to CampusCrypto.emailLookupHash(account.collegeId, account.collegeEmail),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Non-blocking background sync
+        }
+    }
+
     suspend fun sendConnectionRequest(me: UserAccount, target: DirectoryProfile): Result<Unit> = try {
         val uid = requireUserId()
         require(uid != target.userId) { "You cannot connect with yourself." }
+        require(me.collegeId == target.collegeId) { "You can only connect with members of ${me.collegeName}." }
+        require(!me.accountSuspended && !target.accountSuspended) { "Account is suspended." }
         val reqId = CampusCrypto.deterministicPairId("conn", uid, target.userId)
         val participants = listOf(uid, target.userId).sorted()
         val ref = db.collection("connection_requests").document(reqId)
@@ -470,10 +546,12 @@ class CampusRepository(
                     "fromUid" to uid,
                     "fromUsername" to me.username,
                     "fromAccountType" to me.accountType,
+                    "fromDepartment" to me.department,
                     "fromBranch" to me.branch,
                     "toUid" to target.userId,
                     "toUsername" to target.username,
                     "toAccountType" to target.accountType,
+                    "toDepartment" to target.department,
                     "toBranch" to target.branch,
                     "status" to ConnectionStatus.PENDING.name,
                     "updatedAt" to FieldValue.serverTimestamp()
@@ -485,10 +563,12 @@ class CampusRepository(
                     "fromUid" to uid,
                     "fromUsername" to me.username,
                     "fromAccountType" to me.accountType,
+                    "fromDepartment" to me.department,
                     "fromBranch" to me.branch,
                     "toUid" to target.userId,
                     "toUsername" to target.username,
                     "toAccountType" to target.accountType,
+                    "toDepartment" to target.department,
                     "toBranch" to target.branch,
                     "collegeId" to me.collegeId,
                     "participantUids" to participants,
@@ -502,7 +582,7 @@ class CampusRepository(
             targetUid = target.userId,
             type = "CONNECTION_REQUEST",
             title = "New Connection Request",
-            body = "@${me.username} wants to connect with you on CampusOne.",
+            body = "@${me.username} sent you a connection request.",
             actorUid = uid,
             actorUsername = me.username,
             targetId = reqId
@@ -521,34 +601,181 @@ class CampusRepository(
         me: UserAccount
     ): Result<Unit> = try {
         val uid = requireUserId()
-        db.collection("connection_requests").document(request.id).update(
-            mapOf(
-                "status" to newStatus.name,
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-        ).await()
+        val reqRef = db.collection("connection_requests").document(request.id)
+
         if (newStatus == ConnectionStatus.ACCEPTED) {
-            createNotification(
-                targetUid = request.fromUid,
-                type = "CONNECTION_ACCEPTED",
-                title = "Connection Accepted",
-                body = "@${me.username} accepted your campus connection request.",
-                actorUid = uid,
-                actorUsername = me.username,
-                targetId = request.id
-            )
+            val peerUid = request.fromUid
+            val myConnRef = db.collection("connections").document(uid)
+            val peerConnRef = db.collection("connections").document(peerUid)
+
+            val newlyAccepted = db.runTransaction { tx ->
+                // All reads must occur before writes inside a Firestore transaction
+                val reqSnap = tx.get(reqRef)
+                val myConnSnap = tx.get(myConnRef)
+                val peerConnSnap = tx.get(peerConnRef)
+
+                if (!reqSnap.exists()) {
+                    throw IllegalStateException("Connection request no longer exists.")
+                }
+                if (reqSnap.getString("toUid") != uid) {
+                    throw IllegalStateException("Only the receiver can accept this request.")
+                }
+
+                val currentStatus = reqSnap.getString("status")
+                val myExisting = (myConnSnap.get("connectedUserIds") as? List<*>)
+                    ?.filterIsInstance<String>()
+                    .orEmpty()
+                val peerExisting = (peerConnSnap.get("connectedUserIds") as? List<*>)
+                    ?.filterIsInstance<String>()
+                    .orEmpty()
+
+                when (currentStatus) {
+                    ConnectionStatus.ACCEPTED.name -> {
+                        if (peerUid !in myExisting) {
+                            tx.set(
+                                myConnRef,
+                                mapOf(
+                                    "userId" to uid,
+                                    "connectedUserIds" to (myExisting + peerUid).distinct(),
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                            )
+                        }
+                        if (uid !in peerExisting) {
+                            tx.set(
+                                peerConnRef,
+                                mapOf(
+                                    "userId" to peerUid,
+                                    "connectedUserIds" to (peerExisting + uid).distinct(),
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                            )
+                        }
+                        false
+                    }
+                    ConnectionStatus.PENDING.name -> {
+                        tx.update(
+                            reqRef,
+                            mapOf(
+                                "status" to ConnectionStatus.ACCEPTED.name,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                        tx.set(
+                            myConnRef,
+                            mapOf(
+                                "userId" to uid,
+                                "connectedUserIds" to (myExisting + peerUid).distinct(),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                        tx.set(
+                            peerConnRef,
+                            mapOf(
+                                "userId" to peerUid,
+                                "connectedUserIds" to (peerExisting + uid).distinct(),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                        true
+                    }
+                    else -> throw IllegalStateException("This request was already ${currentStatus?.lowercase() ?: "updated"}.")
+                }
+            }.await()
+
+            if (newlyAccepted) {
+                createNotification(
+                    targetUid = request.fromUid,
+                    type = "CONNECTION_ACCEPTED",
+                    title = "Connection Request Accepted",
+                    body = "@${me.username} accepted your request — you are now connected on CampusOne!",
+                    actorUid = uid,
+                    actorUsername = me.username,
+                    targetId = request.id
+                )
+                createNotification(
+                    targetUid = request.fromUid,
+                    type = "CONNECTION_ESTABLISHED",
+                    title = "New Connection Established",
+                    body = "You and @${me.username} can now chat privately.",
+                    actorUid = uid,
+                    actorUsername = me.username,
+                    targetId = request.id
+                )
+            }
+        } else {
+            db.runTransaction { tx ->
+                val reqSnap = tx.get(reqRef)
+                if (!reqSnap.exists()) return@runTransaction null
+                val currentStatus = reqSnap.getString("status")
+                if (currentStatus == newStatus.name) return@runTransaction null
+                if (currentStatus != ConnectionStatus.PENDING.name) {
+                    throw IllegalStateException("This request was already ${currentStatus?.lowercase() ?: "updated"}.")
+                }
+                tx.update(
+                    reqRef,
+                    mapOf(
+                        "status" to newStatus.name,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                null
+            }.await()
+            // Intentionally do NOT notify sender when a request is ignored, rejected, or cancelled
         }
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
-        handleFirestoreError(e, OperationType.UPDATE, "connection_requests/${request.id}")
+        val isFirestoreEx = generateSequence(e as Throwable) { it.cause }
+            .any { it is FirebaseFirestoreException }
+        if (isFirestoreEx || (e !is IllegalArgumentException && e !is IllegalStateException)) {
+            handleFirestoreError(e, OperationType.UPDATE, "connection_requests/${request.id}")
+        }
         Result.failure(e)
     }
 
     suspend fun removeConnection(requestId: String): Result<Unit> = try {
-        requireUserId()
-        db.collection("connection_requests").document(requestId).delete().await()
+        val uid = requireUserId()
+        val reqRef = db.collection("connection_requests").document(requestId)
+        db.runTransaction { tx ->
+            val reqSnap = tx.get(reqRef)
+            val participants = (reqSnap.get("participantUids") as? List<*>)
+                ?.filterIsInstance<String>()
+                .orEmpty()
+            val peerUid = participants.firstOrNull { it != uid }
+            val myConnRef = db.collection("connections").document(uid)
+            val myConnSnap = tx.get(myConnRef)
+            val peerConnRef = peerUid?.let { db.collection("connections").document(it) }
+            val peerConnSnap = peerConnRef?.let { tx.get(it) }
+
+            tx.delete(reqRef)
+            if (myConnSnap.exists() && peerUid != null) {
+                val myIds = (myConnSnap.get("connectedUserIds") as? List<*>)
+                    ?.filterIsInstance<String>()
+                    .orEmpty()
+                tx.update(
+                    myConnRef,
+                    mapOf(
+                        "connectedUserIds" to (myIds - peerUid),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            if (peerConnSnap != null && peerConnSnap.exists()) {
+                val peerIds = (peerConnSnap.get("connectedUserIds") as? List<*>)
+                    ?.filterIsInstance<String>()
+                    .orEmpty()
+                tx.update(
+                    peerConnRef,
+                    mapOf(
+                        "connectedUserIds" to (peerIds - uid),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            null
+        }.await()
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
@@ -559,15 +786,60 @@ class CampusRepository(
 
     suspend fun blockUser(targetUid: String, targetUsername: String, reason: String = "Blocked by user"): Result<Unit> = try {
         val uid = requireUserId()
-        db.collection("users").document(uid).collection("blocked_users").document(targetUid).set(
-            mapOf(
-                "userId" to uid,
-                "blockedUid" to targetUid,
-                "blockedUsername" to targetUsername.take(40),
-                "reason" to reason.take(200),
-                "createdAt" to FieldValue.serverTimestamp()
+        val reqId = CampusCrypto.deterministicPairId("conn", uid, targetUid)
+        val blockRef = db.collection("users").document(uid).collection("blocked_users").document(targetUid)
+        val reqRef = db.collection("connection_requests").document(reqId)
+        val myConnRef = db.collection("connections").document(uid)
+        val peerConnRef = db.collection("connections").document(targetUid)
+
+        db.runTransaction { tx ->
+            val reqSnap = tx.get(reqRef)
+            val myConnSnap = tx.get(myConnRef)
+            val peerConnSnap = tx.get(peerConnRef)
+
+            tx.set(
+                blockRef,
+                mapOf(
+                    "userId" to uid,
+                    "blockedUid" to targetUid,
+                    "blockedUsername" to targetUsername.take(40),
+                    "reason" to reason.take(200),
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
             )
-        ).await()
+            if (reqSnap.exists()) {
+                tx.delete(reqRef)
+            }
+            if (myConnSnap.exists()) {
+                val myIds = (myConnSnap.get("connectedUserIds") as? List<*>)
+                    ?.filterIsInstance<String>()
+                    .orEmpty()
+                if (targetUid in myIds) {
+                    tx.update(
+                        myConnRef,
+                        mapOf(
+                            "connectedUserIds" to (myIds - targetUid),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+            }
+            if (peerConnSnap.exists()) {
+                val peerIds = (peerConnSnap.get("connectedUserIds") as? List<*>)
+                    ?.filterIsInstance<String>()
+                    .orEmpty()
+                if (uid in peerIds) {
+                    tx.update(
+                        peerConnRef,
+                        mapOf(
+                            "connectedUserIds" to (peerIds - uid),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+            }
+            null
+        }.await()
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
@@ -799,6 +1071,7 @@ class CampusRepository(
         val uid = requireUserId()
         val batch = db.batch()
         batch.delete(db.collection("directory_profiles").document(uid))
+        batch.delete(db.collection("connections").document(uid))
         batch.delete(db.collection("users").document(uid))
         batch.commit().await()
         Result.success(Unit)

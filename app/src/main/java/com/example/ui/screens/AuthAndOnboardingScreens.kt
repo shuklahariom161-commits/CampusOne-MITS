@@ -519,7 +519,7 @@ fun OnboardingScreen(
                                     username,
                                     realName,
                                     collegeEmail,
-                                    domainApproved && (googleMatches || authUser?.isEmailVerified == true),
+                                    domainApproved && googleMatches && (authUser?.isEmailVerified == true),
                                     accountType,
                                     selectedCollege,
                                     branch,

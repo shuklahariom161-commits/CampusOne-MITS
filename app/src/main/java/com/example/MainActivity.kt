@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
@@ -41,6 +42,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -56,6 +58,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -70,7 +75,6 @@ import com.example.ui.components.CampusLogoMark
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.ErrorStateCard
 import com.example.ui.components.LoadingSkeletonList
-import com.example.ui.screens.AdminModerationSheet
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.ChatTabScreen
 import com.example.ui.screens.GroupsTabScreen
@@ -274,7 +278,24 @@ private fun MainAppShell(
 ) {
     var currentTab by rememberSaveable { mutableStateOf(CampusTab.CHAT) }
     var showNotifications by remember { mutableStateOf(false) }
-    var showAdminPanel by remember { mutableStateOf(false) }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, vm, me.onlineVisibility) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> vm.setPresence(true)
+                Lifecycle.Event.ON_STOP -> vm.setPresence(false)
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            vm.setPresence(true)
+        }
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(vm) {
@@ -288,25 +309,36 @@ private fun MainAppShell(
     val activeMessagesState by vm.activeMessagesState.collectAsStateWithLifecycle()
     val directoryState by vm.directoryState.collectAsStateWithLifecycle()
     val connectionsState by vm.connectionsState.collectAsStateWithLifecycle()
+    val userConnectionsState by vm.userConnectionsState.collectAsStateWithLifecycle()
     val blockedUsersState by vm.blockedUsersState.collectAsStateWithLifecycle()
     val notificationsState by vm.notificationsState.collectAsStateWithLifecycle()
     val statusesState by vm.statusesState.collectAsStateWithLifecycle()
-    val activeStatusViewsState by vm.activeStatusViewsState.collectAsStateWithLifecycle()
+    val ownerStatusViewsState by vm.ownerStatusViewsState.collectAsStateWithLifecycle()
+    val ownerStatusReactionsState by vm.ownerStatusReactionsState.collectAsStateWithLifecycle()
+    val myStatusReactionsState by vm.myStatusReactionsState.collectAsStateWithLifecycle()
     val groupsState by vm.groupsState.collectAsStateWithLifecycle()
     val activeGroupId by vm.activeGroupId.collectAsStateWithLifecycle()
     val activeGroupMessagesState by vm.activeGroupMessagesState.collectAsStateWithLifecycle()
     val devicesState by vm.devicesState.collectAsStateWithLifecycle()
     val darkThemeOverride by vm.darkThemeOverride.collectAsStateWithLifecycle()
 
-    val adminUsersState by vm.adminUsersState.collectAsStateWithLifecycle()
-    val adminReportsState by vm.adminReportsState.collectAsStateWithLifecycle()
-    val collegesState by vm.collegesState.collectAsStateWithLifecycle()
-    val auditLogsState by vm.auditLogsState.collectAsStateWithLifecycle()
-
     val directory = (directoryState as? UiState.Success)?.data.orEmpty()
     val connections = (connectionsState as? UiState.Success)?.data.orEmpty()
+    val userConnections = (userConnectionsState as? UiState.Success)?.data
     val blockedUsers = (blockedUsersState as? UiState.Success)?.data.orEmpty()
-    val notifications = (notificationsState as? UiState.Success)?.data.orEmpty()
+    val ownerStatusViews = (ownerStatusViewsState as? UiState.Success)?.data.orEmpty()
+    val ownerStatusReactions = (ownerStatusReactionsState as? UiState.Success)?.data.orEmpty()
+    val myStatusReactions = (myStatusReactionsState as? UiState.Success)?.data.orEmpty()
+    val filteredNotificationsState = remember(notificationsState, me.notifyStatuses) {
+        when (val st = notificationsState) {
+            is UiState.Success -> UiState.Success(
+                if (me.notifyStatuses) st.data
+                else st.data.filterNot { it.type == "STATUS_POST" || it.type == "STATUS_REACTION" }
+            )
+            else -> st
+        }
+    }
+    val notifications = (filteredNotificationsState as? UiState.Success)?.data.orEmpty()
     val unreadNotifCount = remember(notifications) { notifications.count { !it.readFlag } }
     val conversations = (conversationsState as? UiState.Success)?.data.orEmpty()
     val unreadChatsCount = remember(conversations, me.userId) {
@@ -318,20 +350,25 @@ private fun MainAppShell(
         enabled = currentTab != CampusTab.CHAT &&
             activeConversationId == null &&
             activeGroupId == null &&
-            !showNotifications &&
-            !showAdminPanel
+            !showNotifications
     ) {
         currentTab = CampusTab.CHAT
     }
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val isWide = maxWidth >= 720.dp
+    Box(modifier = Modifier.fillMaxSize()) {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val isWide = maxWidth >= 720.dp
+
+        val hideMobileBottomBar = !isWide && (
+            (currentTab == CampusTab.CHAT && activeConversationId != null) ||
+                (currentTab == CampusTab.GROUPS && activeGroupId != null)
+            )
 
         Scaffold(
             snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-            contentWindowInsets = WindowInsets.navigationBars,
+            contentWindowInsets = WindowInsets.systemBars,
             bottomBar = {
-                if (!isWide) {
+                if (!isWide && !hideMobileBottomBar) {
                     NavigationBar {
                         CampusTab.entries.forEach { tab ->
                             val badgeCount = if (tab == CampusTab.CHAT) unreadChatsCount else 0
@@ -397,8 +434,9 @@ private fun MainAppShell(
                             conversationsState = conversationsState,
                             activeConversationId = activeConversationId,
                             activeMessagesState = activeMessagesState,
-                            directory = directory,
-                            connections = connections,
+                            directoryState = directoryState,
+                            connectionsState = connectionsState,
+                            userConnections = userConnections,
                             blockedUsers = blockedUsers,
                             unreadNotificationCount = unreadNotifCount,
                             onSelectConversation = vm::selectConversation,
@@ -423,13 +461,16 @@ private fun MainAppShell(
                         CampusTab.UPDATES -> UpdatesTabScreen(
                             me = me,
                             statusesState = statusesState,
+                            directory = directory,
                             connections = connections,
                             blockedUsers = blockedUsers,
-                            activeStatusViewsState = activeStatusViewsState,
+                            ownerStatusViews = ownerStatusViews,
+                            ownerStatusReactions = ownerStatusReactions,
+                            myStatusReactions = myStatusReactions,
                             onPostStatus = vm::postStatus,
                             onDeleteStatus = vm::deleteStatus,
-                            onOpenStatusForViewers = vm::selectStatusForViewers,
-                            onRecordView = vm::recordStatusView
+                            onRecordView = vm::recordStatusView,
+                            onToggleReaction = vm::toggleStatusReaction
                         )
 
                         CampusTab.GROUPS -> GroupsTabScreen(
@@ -457,11 +498,9 @@ private fun MainAppShell(
                             blockedUsers = blockedUsers,
                             devicesState = devicesState,
                             unreadNotificationCount = unreadNotifCount,
-                            isAdmin = vm.isCurrentUserAdmin,
                             darkThemeOverride = darkThemeOverride,
                             onToggleTheme = vm::toggleDarkTheme,
                             onOpenNotifications = { showNotifications = true },
-                            onOpenAdminPanel = { showAdminPanel = true },
                             onUpdateProfile = vm::updateProfile,
                             onSavePreferences = vm::updatePrivacyAndNotifications,
                             onUnblockUser = vm::unblockUser,
@@ -475,27 +514,15 @@ private fun MainAppShell(
                 }
             }
         }
-    }
+        }
 
-    if (showNotifications) {
-        NotificationsSheet(
-            notificationsState = notificationsState,
-            onMarkRead = vm::markNotificationRead,
-            onMarkAllRead = vm::markAllNotificationsRead,
-            onDismiss = { showNotifications = false }
-        )
-    }
-
-    if (showAdminPanel && vm.isCurrentUserAdmin) {
-        AdminModerationSheet(
-            usersState = adminUsersState,
-            reportsState = adminReportsState,
-            collegesState = collegesState,
-            auditLogsState = auditLogsState,
-            onVerifyUser = vm::adminVerifyUser,
-            onResolveReport = vm::adminResolveReport,
-            onAddCollege = vm::adminAddCollege,
-            onDismiss = { showAdminPanel = false }
-        )
+        if (showNotifications) {
+            NotificationsSheet(
+                notificationsState = filteredNotificationsState,
+                onMarkRead = vm::markNotificationRead,
+                onMarkAllRead = vm::markAllNotificationsRead,
+                onDismiss = { showNotifications = false }
+            )
+        }
     }
 }

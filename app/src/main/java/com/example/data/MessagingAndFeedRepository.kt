@@ -81,17 +81,39 @@ class MessagingAndFeedRepository(
         )
     }
 
+    private suspend fun isAcceptedConnection(uid: String, peerUid: String): Boolean {
+        val connReqId = CampusCrypto.deterministicPairId("conn", uid, peerUid)
+        val connSnap = db.collection("connection_requests").document(connReqId).get().await()
+        if (connSnap.exists() && connSnap.getString("status") == ConnectionStatus.ACCEPTED.name) {
+            return true
+        }
+        val myConn = db.collection("connections").document(uid).get().await()
+        val peerConn = db.collection("connections").document(peerUid).get().await()
+        val myList = (myConn.get("connectedUserIds") as? List<*>)?.filterIsInstance<String>().orEmpty()
+        val peerList = (peerConn.get("connectedUserIds") as? List<*>)?.filterIsInstance<String>().orEmpty()
+        return peerUid in myList && uid in peerList
+    }
+
+    private suspend fun isBlockedByMe(uid: String, peerUid: String): Boolean =
+        db.collection("users").document(uid).collection("blocked_users").document(peerUid).get().await().exists()
+
     suspend fun openOrCreateConversation(me: UserAccount, peer: DirectoryProfile): Result<String> = try {
         val uid = requireUserId()
         require(uid != peer.userId) { "Cannot start a private chat with yourself." }
+        require(!isBlockedByMe(uid, peer.userId)) {
+            "You blocked @${peer.username}. Unblock them in Privacy & Blocked Users to chat."
+        }
+        require(isAcceptedConnection(uid, peer.userId)) {
+            "Connect with @${peer.username} and wait for acceptance before starting a private chat."
+        }
         val convId = CampusCrypto.deterministicPairId("dm", uid, peer.userId)
         val ref = db.collection("conversations").document(convId)
         val snap = ref.get().await()
+        val expectedParticipants = listOf(uid, peer.userId).sorted()
         if (!snap.exists()) {
-            val participants = listOf(uid, peer.userId).sorted()
             ref.set(
                 mapOf(
-                    "participantUids" to participants,
+                    "participantUids" to expectedParticipants,
                     "participantNames" to mapOf(uid to me.username, peer.userId to peer.username),
                     "participantTypes" to mapOf(uid to me.accountType, peer.userId to peer.accountType),
                     "collegeId" to me.collegeId,
@@ -110,13 +132,35 @@ class MessagingAndFeedRepository(
             ).await()
         } else {
             val existingDeleted = (snap.get("deletedBy") as? List<*>)?.filterIsInstance<String>() ?: emptyList()
+            val repairs = mutableMapOf<String, Any>()
             if (uid in existingDeleted) {
-                ref.update(
-                    mapOf(
-                        "deletedBy" to (existingDeleted - uid),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
+                repairs["deletedBy"] = existingDeleted - uid
+            }
+            if (snap.getString("collegeId").isNullOrBlank()) {
+                repairs["collegeId"] = me.collegeId
+            }
+            if (snap.getTimestamp("createdAt") == null) {
+                repairs["createdAt"] = FieldValue.serverTimestamp()
+            }
+            val existingNames = (snap.get("participantNames") as? Map<*, *>)
+                ?.entries?.associate { it.key.toString() to it.value.toString() }
+                ?.toMutableMap() ?: mutableMapOf()
+            if (existingNames[uid] != me.username || existingNames[peer.userId] != peer.username) {
+                existingNames[uid] = me.username
+                existingNames[peer.userId] = peer.username
+                repairs["participantNames"] = existingNames
+            }
+            val existingTypes = (snap.get("participantTypes") as? Map<*, *>)
+                ?.entries?.associate { it.key.toString() to it.value.toString() }
+                ?.toMutableMap() ?: mutableMapOf()
+            if (existingTypes[uid] != me.accountType || existingTypes[peer.userId] != peer.accountType) {
+                existingTypes[uid] = me.accountType
+                existingTypes[peer.userId] = peer.accountType
+                repairs["participantTypes"] = existingTypes
+            }
+            if (repairs.isNotEmpty()) {
+                repairs["updatedAt"] = FieldValue.serverTimestamp()
+                ref.update(repairs).await()
             }
         }
         Result.success(convId)
@@ -124,7 +168,13 @@ class MessagingAndFeedRepository(
         throw e
     } catch (e: Exception) {
         handleFirestoreError(e, OperationType.CREATE, "conversations")
-        Result.failure(e)
+        val fsEx = generateSequence(e as Throwable) { it.cause }
+            .filterIsInstance<FirebaseFirestoreException>()
+            .firstOrNull()
+        val mapped = if (fsEx?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+            IllegalStateException("Unable to open chat with @${peer.username}. Check that you are still connected and neither user has blocked the other.", e)
+        } else e
+        Result.failure(mapped)
     }
 
     suspend fun sendMessage(
@@ -138,7 +188,15 @@ class MessagingAndFeedRepository(
         replyTo: ChatMessage? = null
     ): Result<Unit> = try {
         val uid = requireUserId()
+        require(conversation.id.isNotBlank() && conversation.participantUids.size == 2 && uid in conversation.participantUids) {
+            "Invalid conversation participants."
+        }
         val peerUid = conversation.peerUid(uid)
+        val peerUsername = conversation.peerUsername(uid)
+        require(peerUid.isNotBlank() && peerUid != uid) { "Invalid conversation recipient." }
+        if (isBlockedByMe(uid, peerUid)) {
+            throw IllegalStateException("You blocked @$peerUsername. Unblock them in Privacy & Blocked Users to send messages.")
+        }
         val trimmed = text.trim()
         require(trimmed.isNotEmpty() || mediaBase64 != null || attachmentName != null) {
             "Message cannot be empty."
@@ -176,10 +234,8 @@ class MessagingAndFeedRepository(
         }.take(400)
 
         val currentUnread = conversation.unreadCounts.toMutableMap()
-        if (peerUid.isNotBlank()) {
-            val prev = (currentUnread[peerUid] as? Number)?.toLong() ?: 0L
-            currentUnread[peerUid] = prev + 1L
-        }
+        val prev = (currentUnread[peerUid] as? Number)?.toLong() ?: 0L
+        currentUnread[peerUid] = prev + 1L
         currentUnread[uid] = 0L
 
         val batch = db.batch()
@@ -199,7 +255,7 @@ class MessagingAndFeedRepository(
         )
         batch.commit().await()
 
-        if (peerUid.isNotBlank() && peerUid !in conversation.mutedBy) {
+        if (peerUid !in conversation.mutedBy) {
             campusRepository.createNotification(
                 targetUid = peerUid,
                 type = "MESSAGE",
@@ -215,10 +271,58 @@ class MessagingAndFeedRepository(
         throw e
     } catch (e: Exception) {
         handleFirestoreError(e, OperationType.CREATE, "conversations/${conversation.id}/messages")
-        Result.failure(e)
+        val fsEx = generateSequence(e as Throwable) { it.cause }
+            .filterIsInstance<FirebaseFirestoreException>()
+            .firstOrNull()
+        val mapped = if (fsEx?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+            val peerName = conversation.peerUsername(auth.currentUser?.uid.orEmpty())
+            val stillConnected = runCatching {
+                val uid = auth.currentUser?.uid.orEmpty()
+                val peerUid = conversation.peerUid(uid)
+                uid.isNotBlank() && peerUid.isNotBlank() && isAcceptedConnection(uid, peerUid)
+            }.getOrDefault(false)
+            if (!stillConnected) {
+                IllegalStateException("Cannot send message: your connection with @$peerName is no longer active.", e)
+            } else {
+                IllegalStateException("Message could not be delivered — @$peerName may have blocked messages or restricted access.", e)
+            }
+        } else e
+        Result.failure(mapped)
     }
 
-    suspend fun markConversationRead(conversation: Conversation, messages: List<ChatMessage>): Result<Unit> = try {
+    suspend fun markConversationDelivered(conversationId: String) {
+        val uid = auth.currentUser?.uid ?: return
+        if (conversationId.isBlank()) return
+        try {
+            val snap = db.collection("conversations").document(conversationId).collection("messages")
+                .whereArrayContains("participantUids", uid)
+                .get()
+                .await()
+            val pending = snap.toObjects(ChatMessage::class.java)
+                .filter { it.senderUid != uid && uid !in it.deliveredTo }
+                .takeLast(20)
+            if (pending.isEmpty()) return
+            val batch = db.batch()
+            pending.forEach { msg ->
+                val nextDelivered = (msg.deliveredTo + uid).filter { it in msg.participantUids }.distinct()
+                batch.update(
+                    db.collection("conversations").document(conversationId).collection("messages").document(msg.id),
+                    mapOf("deliveredTo" to nextDelivered, "updatedAt" to FieldValue.serverTimestamp())
+                )
+            }
+            batch.commit().await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Delivery receipts are best-effort
+        }
+    }
+
+    suspend fun markConversationRead(
+        conversation: Conversation,
+        messages: List<ChatMessage>,
+        readReceiptsEnabled: Boolean = true
+    ): Result<Unit> = try {
         val uid = requireUserId()
         val batch = db.batch()
         var hasUpdates = false
@@ -234,16 +338,21 @@ class MessagingAndFeedRepository(
             hasUpdates = true
         }
 
-        messages.filter { it.senderUid != uid && uid !in it.readBy }.takeLast(20).forEach { msg ->
+        val toUpdate = messages.filter { msg ->
+            msg.senderUid != uid && (uid !in msg.deliveredTo || (readReceiptsEnabled && uid !in msg.readBy))
+        }.takeLast(20)
+
+        toUpdate.forEach { msg ->
             val ref = db.collection("conversations").document(conversation.id).collection("messages").document(msg.id)
-            batch.update(
-                ref,
-                mapOf(
-                    "readBy" to (msg.readBy + uid).distinct(),
-                    "deliveredTo" to (msg.deliveredTo + uid).distinct(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
+            val nextDelivered = (msg.deliveredTo + uid).filter { it in msg.participantUids }.distinct()
+            val updates = mutableMapOf<String, Any>(
+                "deliveredTo" to nextDelivered,
+                "updatedAt" to FieldValue.serverTimestamp()
             )
+            if (readReceiptsEnabled && uid !in msg.readBy) {
+                updates["readBy"] = (msg.readBy + uid).filter { it in msg.participantUids }.distinct()
+            }
+            batch.update(ref, updates)
             hasUpdates = true
         }
 
@@ -314,13 +423,16 @@ class MessagingAndFeedRepository(
                 mapOf(
                     "text" to "This message was deleted",
                     "deletedFlag" to true,
+                    "mediaBase64" to null,
+                    "attachmentName" to null,
+                    "attachmentMime" to null,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
         } else {
             ref.update(
                 mapOf(
-                    "deletedForUids" to (message.deletedForUids + uid).distinct(),
+                    "deletedForUids" to (message.deletedForUids + uid).filter { it in message.participantUids }.distinct(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
@@ -388,17 +500,56 @@ class MessagingAndFeedRepository(
         )
     }
 
-    fun observeStatusViews(uid: String, statusId: String): Flow<List<StatusView>> = flow {
-        if (uid.isBlank() || statusId.isBlank()) {
+    fun observeOwnerStatusViews(uid: String): Flow<List<StatusView>> = flow {
+        if (uid.isBlank()) {
             emit(emptyList())
             return@flow
         }
-        val path = "statuses/$statusId/views"
+        val path = "status_views"
         emitAll(
-            db.collection("statuses").document(statusId).collection("views")
+            db.collection(path)
                 .whereEqualTo("authorUid", uid)
                 .snapshots()
-                .map { snap -> snap.toObjects(StatusView::class.java, ServerTimestampBehavior.ESTIMATE) }
+                .map { snap ->
+                    snap.toObjects(StatusView::class.java, ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.viewedAt?.toDate()?.time ?: 0L }
+                }
+                .logFirestoreErrors(OperationType.LIST, path, uid)
+        )
+    }
+
+    fun observeOwnerStatusReactions(uid: String): Flow<List<StatusReaction>> = flow {
+        if (uid.isBlank()) {
+            emit(emptyList())
+            return@flow
+        }
+        val path = "status_reactions"
+        emitAll(
+            db.collection(path)
+                .whereEqualTo("authorUid", uid)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(StatusReaction::class.java, ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.updatedAt?.toDate()?.time ?: 0L }
+                }
+                .logFirestoreErrors(OperationType.LIST, path, uid)
+        )
+    }
+
+    fun observeMyStatusReactions(uid: String): Flow<Map<String, StatusReaction>> = flow {
+        if (uid.isBlank()) {
+            emit(emptyMap())
+            return@flow
+        }
+        val path = "status_reactions"
+        emitAll(
+            db.collection(path)
+                .whereEqualTo("userId", uid)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(StatusReaction::class.java, ServerTimestampBehavior.ESTIMATE)
+                        .associateBy { it.statusId }
+                }
                 .logFirestoreErrors(OperationType.LIST, path, uid)
         )
     }
@@ -410,10 +561,15 @@ class MessagingAndFeedRepository(
         announcementKind: AnnouncementKind,
         mediaType: StatusMediaType,
         backgroundColorHex: String,
-        mediaBase64: String?
+        mediaBase64: String? = null,
+        mediaUrl: String? = null
     ): Result<Unit> = try {
         val uid = requireUserId()
-        require(text.trim().isNotEmpty() || mediaBase64 != null) { "Add status text or an image." }
+        val cleanText = text.trim()
+        val cleanUrl = mediaUrl?.trim()?.takeIf { it.isNotBlank() }
+        require(cleanText.isNotEmpty() || !mediaBase64.isNullOrBlank() || cleanUrl != null) {
+            "Add status text, an image, or a video."
+        }
         val statusId = "st_${UUID.randomUUID().toString().replace("-", "").take(16)}"
         val expiresAt = Timestamp(Date(System.currentTimeMillis() + 24L * 60 * 60 * 1000))
         val effectiveKind = if (announcementKind == AnnouncementKind.OFFICIAL_ANNOUNCEMENT && me.accountType != AccountType.FACULTY.name && me.role != "ADMIN") {
@@ -429,16 +585,75 @@ class MessagingAndFeedRepository(
             "audience" to audience.name,
             "announcementKind" to effectiveKind.name,
             "mediaType" to mediaType.name,
-            "text" to text.trim().take(1000),
+            "text" to cleanText.take(1000),
             "backgroundColorHex" to backgroundColorHex,
             "mediaBase64" to mediaBase64,
+            "mediaUrl" to cleanUrl,
             "viewerCount" to 0L,
+            "reactionCount" to 0L,
+            "clapCount" to 0L,
+            "fireCount" to 0L,
+            "heartCount" to 0L,
+            "graduationCount" to 0L,
             "expiresAt" to expiresAt,
             "createdAt" to FieldValue.serverTimestamp(),
             "updatedAt" to FieldValue.serverTimestamp()
         ).filterValues { it != null } as Map<String, Any>
 
         db.collection("statuses").document(statusId).set(payload).await()
+
+        // Best-effort status notifications for accepted connections and eligible branch members
+        try {
+            val recipientUids = linkedSetOf<String>()
+            val blockedSnap = db.collection("users").document(uid).collection("blocked_users").get().await()
+            val myBlocked = blockedSnap.documents.map { it.id }.toSet()
+
+            if (audience == StatusAudience.CONNECTIONS || audience == StatusAudience.CONNECTIONS_AND_BRANCH || audience == StatusAudience.CENTRAL) {
+                val connSnap = db.collection("connections").document(uid).get().await()
+                val connected = (connSnap.get("connectedUserIds") as? List<*>)?.filterIsInstance<String>().orEmpty()
+                recipientUids.addAll(connected)
+            }
+
+            if (audience == StatusAudience.BRANCH || audience == StatusAudience.CONNECTIONS_AND_BRANCH || audience == StatusAudience.CENTRAL) {
+                val dirSnap = db.collection("directory_profiles")
+                    .whereEqualTo("collegeId", me.collegeId)
+                    .whereEqualTo("accountSuspended", false)
+                    .get()
+                    .await()
+                dirSnap.toObjects(DirectoryProfile::class.java).forEach { profile ->
+                    if (profile.userId != uid &&
+                        profile.branch == me.branch &&
+                        (audience != StatusAudience.BRANCH || profile.accountType == AccountType.STUDENT.name)
+                    ) {
+                        recipientUids.add(profile.userId)
+                    }
+                }
+            }
+
+            val preview = when (mediaType) {
+                StatusMediaType.IMAGE -> if (cleanText.isNotBlank()) "📷 $cleanText" else "Shared a photo status"
+                StatusMediaType.VIDEO, StatusMediaType.VIDEO_LINK -> if (cleanText.isNotBlank()) "🎬 $cleanText" else "Shared a video status"
+                StatusMediaType.TEXT -> cleanText.take(120)
+            }
+
+            recipientUids
+                .filter { it != uid && it !in myBlocked }
+                .take(25)
+                .forEach { targetUid ->
+                    campusRepository.createNotification(
+                        targetUid = targetUid,
+                        type = "STATUS_POST",
+                        title = "@${me.username} posted a status",
+                        body = preview,
+                        actorUid = uid,
+                        actorUsername = me.username,
+                        targetId = statusId
+                    )
+                }
+        } catch (_: Exception) {
+            // Non-blocking notification fan-out
+        }
+
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
@@ -447,33 +662,160 @@ class MessagingAndFeedRepository(
         Result.failure(e)
     }
 
-    suspend fun recordStatusView(status: CampusStatus, me: UserAccount, reactionEmoji: String? = null): Result<Unit> = try {
+    suspend fun recordStatusView(status: CampusStatus, me: UserAccount): Result<Unit> = try {
         val uid = requireUserId()
-        val viewRef = db.collection("statuses").document(status.id).collection("views").document(uid)
-        val snap = viewRef.get().await()
-        val viewPayload = mapOf(
-            "statusId" to status.id,
-            "authorUid" to status.authorUid,
-            "viewerUid" to uid,
-            "viewerUsername" to me.username,
-            "reactionEmoji" to reactionEmoji,
-            "viewedAt" to FieldValue.serverTimestamp()
-        ).filterValues { it != null } as Map<String, Any>
-
-        val batch = db.batch()
-        batch.set(viewRef, viewPayload)
-        if (!snap.exists() && status.authorUid != uid) {
-            batch.update(
-                db.collection("statuses").document(status.id),
-                mapOf("viewerCount" to FieldValue.increment(1L), "updatedAt" to FieldValue.serverTimestamp())
-            )
+        if (uid == status.authorUid) {
+            return Result.success(Unit)
         }
-        batch.commit().await()
+        val viewDocId = "${status.id}_$uid"
+        val viewRef = db.collection("status_views").document(viewDocId)
+        val statusRef = db.collection("statuses").document(status.id)
+
+        db.runTransaction { tx ->
+            val existingView = tx.get(viewRef)
+            val statusSnap = tx.get(statusRef)
+            if (!statusSnap.exists() || existingView.exists()) {
+                return@runTransaction
+            }
+            val currentViewerCount = (statusSnap.get("viewerCount") as? Number)?.toLong() ?: 0L
+            val viewPayload = mapOf(
+                "statusId" to status.id,
+                "authorUid" to status.authorUid,
+                "viewerId" to uid,
+                "viewerUsername" to me.username,
+                "viewerAccountType" to me.accountType,
+                "viewerDepartment" to me.department,
+                "viewerBranch" to me.branch,
+                "viewedAt" to FieldValue.serverTimestamp()
+            )
+            tx.set(viewRef, viewPayload)
+            tx.update(
+                statusRef,
+                mapOf(
+                    "viewerCount" to currentViewerCount + 1L,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+        }.await()
+
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
-        handleFirestoreError(e, OperationType.WRITE, "statuses/${status.id}/views")
+        handleFirestoreError(e, OperationType.WRITE, "status_views/${status.id}_${auth.currentUser?.uid}")
+        Result.failure(e)
+    }
+
+    suspend fun toggleStatusReaction(
+        status: CampusStatus,
+        me: UserAccount,
+        reactionType: StatusReactionType
+    ): Result<String> = try {
+        val uid = requireUserId()
+        require(uid != status.authorUid) { "Status owners cannot react to their own status." }
+        val reactionDocId = "${status.id}_$uid"
+        val reactRef = db.collection("status_reactions").document(reactionDocId)
+        val statusRef = db.collection("statuses").document(status.id)
+
+        val outcome = db.runTransaction { tx ->
+            val reactSnap = tx.get(reactRef)
+            val statusSnap = tx.get(statusRef)
+            if (!statusSnap.exists()) {
+                throw IllegalStateException("Status is no longer available.")
+            }
+
+            var totalReactions = (statusSnap.get("reactionCount") as? Number)?.toLong() ?: 0L
+            var clapCount = (statusSnap.get("clapCount") as? Number)?.toLong() ?: 0L
+            var fireCount = (statusSnap.get("fireCount") as? Number)?.toLong() ?: 0L
+            var heartCount = (statusSnap.get("heartCount") as? Number)?.toLong() ?: 0L
+            var graduationCount = (statusSnap.get("graduationCount") as? Number)?.toLong() ?: 0L
+
+            fun adjust(type: StatusReactionType, delta: Long) {
+                when (type) {
+                    StatusReactionType.CLAP -> clapCount = (clapCount + delta).coerceAtLeast(0L)
+                    StatusReactionType.FIRE -> fireCount = (fireCount + delta).coerceAtLeast(0L)
+                    StatusReactionType.HEART -> heartCount = (heartCount + delta).coerceAtLeast(0L)
+                    StatusReactionType.GRADUATION -> graduationCount = (graduationCount + delta).coerceAtLeast(0L)
+                }
+            }
+
+            val oldType = if (reactSnap.exists()) {
+                StatusReactionType.fromRaw(reactSnap.getString("reactionType"))
+            } else null
+
+            val action = when {
+                oldType == reactionType -> {
+                    tx.delete(reactRef)
+                    totalReactions = (totalReactions - 1L).coerceAtLeast(0L)
+                    adjust(reactionType, -1L)
+                    "REMOVED"
+                }
+                oldType != null -> {
+                    tx.update(
+                        reactRef,
+                        mapOf(
+                            "reactionType" to reactionType.name,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                    adjust(oldType, -1L)
+                    adjust(reactionType, 1L)
+                    "CHANGED"
+                }
+                else -> {
+                    tx.set(
+                        reactRef,
+                        mapOf(
+                            "statusId" to status.id,
+                            "authorUid" to status.authorUid,
+                            "userId" to uid,
+                            "username" to me.username,
+                            "reactionType" to reactionType.name,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                    totalReactions += 1L
+                    adjust(reactionType, 1L)
+                    "ADDED"
+                }
+            }
+
+            tx.update(
+                statusRef,
+                mapOf(
+                    "reactionCount" to totalReactions,
+                    "clapCount" to clapCount,
+                    "fireCount" to fireCount,
+                    "heartCount" to heartCount,
+                    "graduationCount" to graduationCount,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            action
+        }.await()
+
+        if (outcome == "ADDED" || outcome == "CHANGED") {
+            try {
+                campusRepository.createNotification(
+                    targetUid = status.authorUid,
+                    type = "STATUS_REACTION",
+                    title = "@${me.username} reacted to your status",
+                    body = "${reactionType.emoji} ${reactionType.label} on your status update.",
+                    actorUid = uid,
+                    actorUsername = me.username,
+                    targetId = status.id
+                )
+            } catch (_: Exception) {
+                // Non-blocking notification
+            }
+        }
+
+        Result.success(outcome)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.WRITE, "status_reactions/${status.id}_${auth.currentUser?.uid}")
         Result.failure(e)
     }
 

@@ -73,10 +73,12 @@
         "semester": { "type": "string" },
         "facultyDesignation": { "type": "string" },
         "enrollmentLookupHash": { "type": "string" },
+        "emailLookupHash": { "type": "string" },
         "verificationStatus": { "type": "string", "enum": ["PENDING", "VERIFIED", "ADMIN_VERIFIED", "REJECTED"] },
         "bio": { "type": "string" },
         "avatarBase64": { "type": "string" },
         "onlineNow": { "type": "boolean" },
+        "lastSeenAt": { "type": "string", "format": "date-time" },
         "onlineVisibility": { "type": "string" },
         "readReceiptsEnabled": { "type": "boolean" },
         "profileVisibility": { "type": "string" },
@@ -142,18 +144,31 @@
         "fromUid": { "type": "string" },
         "fromUsername": { "type": "string" },
         "fromAccountType": { "type": "string" },
+        "fromDepartment": { "type": "string" },
         "fromBranch": { "type": "string" },
         "toUid": { "type": "string" },
         "toUsername": { "type": "string" },
         "toAccountType": { "type": "string" },
+        "toDepartment": { "type": "string" },
         "toBranch": { "type": "string" },
         "collegeId": { "type": "string" },
         "participantUids": { "type": "array" },
-        "status": { "type": "string", "enum": ["PENDING", "ACCEPTED", "REJECTED", "CANCELLED"] },
+        "status": { "type": "string", "enum": ["PENDING", "ACCEPTED", "IGNORED", "REJECTED", "CANCELLED"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["fromUid", "fromUsername", "toUid", "toUsername", "collegeId", "participantUids", "status", "createdAt", "updatedAt"]
+    },
+    "UserConnections": {
+      "title": "UserConnections",
+      "description": "Per-user accepted connection IDs list kept in sync with accepted connection requests.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "connectedUserIds": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "connectedUserIds", "updatedAt"]
     },
     "Conversation": {
       "title": "Conversation",
@@ -208,7 +223,7 @@
     },
     "CampusStatus": {
       "title": "CampusStatus",
-      "description": "24-hour status update or official college announcement with audience rules.",
+      "description": "24-hour status update or official college announcement with audience rules and real-time analytics counters.",
       "type": "object",
       "properties": {
         "authorUid": { "type": "string" },
@@ -218,30 +233,53 @@
         "branch": { "type": "string" },
         "audience": { "type": "string", "enum": ["CONNECTIONS", "BRANCH", "CONNECTIONS_AND_BRANCH", "CENTRAL"] },
         "announcementKind": { "type": "string", "enum": ["PERSONAL", "FACULTY_PERSONAL", "OFFICIAL_ANNOUNCEMENT"] },
-        "mediaType": { "type": "string", "enum": ["TEXT", "IMAGE", "VIDEO_LINK"] },
+        "mediaType": { "type": "string", "enum": ["TEXT", "IMAGE", "VIDEO", "VIDEO_LINK"] },
         "text": { "type": "string" },
         "backgroundColorHex": { "type": "string" },
         "mediaBase64": { "type": "string" },
+        "mediaUrl": { "type": "string" },
         "viewerCount": { "type": "integer" },
+        "reactionCount": { "type": "integer" },
+        "clapCount": { "type": "integer" },
+        "fireCount": { "type": "integer" },
+        "heartCount": { "type": "integer" },
+        "graduationCount": { "type": "integer" },
         "expiresAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["authorUid", "authorUsername", "authorAccountType", "collegeId", "audience", "announcementKind", "mediaType", "text", "viewerCount", "expiresAt", "createdAt", "updatedAt"]
+      "required": ["authorUid", "authorUsername", "authorAccountType", "collegeId", "audience", "announcementKind", "mediaType", "text", "viewerCount", "reactionCount", "clapCount", "fireCount", "heartCount", "graduationCount", "expiresAt", "createdAt", "updatedAt"]
     },
     "StatusView": {
       "title": "StatusView",
-      "description": "Status viewer tracking entry.",
+      "description": "Unique status viewer tracking entry keyed deterministically as {statusId}_{viewerId}.",
       "type": "object",
       "properties": {
         "statusId": { "type": "string" },
         "authorUid": { "type": "string" },
-        "viewerUid": { "type": "string" },
+        "viewerId": { "type": "string" },
         "viewerUsername": { "type": "string" },
-        "reactionEmoji": { "type": "string" },
+        "viewerAccountType": { "type": "string" },
+        "viewerDepartment": { "type": "string" },
+        "viewerBranch": { "type": "string" },
         "viewedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["statusId", "authorUid", "viewerUid", "viewerUsername", "viewedAt"]
+      "required": ["statusId", "authorUid", "viewerId", "viewerUsername", "viewedAt"]
+    },
+    "StatusReaction": {
+      "title": "StatusReaction",
+      "description": "Single active reaction per user per status keyed deterministically as {statusId}_{userId}.",
+      "type": "object",
+      "properties": {
+        "statusId": { "type": "string" },
+        "authorUid": { "type": "string" },
+        "userId": { "type": "string" },
+        "username": { "type": "string" },
+        "reactionType": { "type": "string", "enum": ["CLAP", "FIRE", "HEART", "GRADUATION"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["statusId", "authorUid", "userId", "username", "reactionType", "createdAt", "updatedAt"]
     },
     "CampusGroup": {
       "title": "CampusGroup",
@@ -355,6 +393,10 @@
       "schema": { "$ref": "#/entities/ConnectionRequest" },
       "description": "Campus connection requests and accepted connections"
     },
+    "/connections/{userId}": {
+      "schema": { "$ref": "#/entities/UserConnections" },
+      "description": "Accepted connection IDs per user"
+    },
     "/conversations/{conversationId}": {
       "schema": { "$ref": "#/entities/Conversation" },
       "description": "Private 1:1 conversations"
@@ -367,9 +409,13 @@
       "schema": { "$ref": "#/entities/CampusStatus" },
       "description": "24-hour status updates and official announcements"
     },
-    "/statuses/{statusId}/views/{viewerUid}": {
+    "/status_views/{viewId}": {
       "schema": { "$ref": "#/entities/StatusView" },
-      "description": "Status viewer tracking"
+      "description": "Unique status viewer tracking"
+    },
+    "/status_reactions/{reactionId}": {
+      "schema": { "$ref": "#/entities/StatusReaction" },
+      "description": "Single active status reaction per user"
     },
     "/groups/{groupId}": {
       "schema": { "$ref": "#/entities/CampusGroup" },

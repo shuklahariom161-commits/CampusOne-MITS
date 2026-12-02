@@ -3,7 +3,6 @@ package com.example.ui.screens
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -20,28 +19,27 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Campaign
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.NotificationsActive
-import androidx.compose.material.icons.filled.School
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -52,63 +50,74 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.example.data.AccountType
 import com.example.data.AnnouncementKind
 import com.example.data.BlockedUser
 import com.example.data.CampusStatus
 import com.example.data.ConnectionRequest
 import com.example.data.ConnectionStatus
+import com.example.data.DirectoryProfile
 import com.example.data.MediaUtils
 import com.example.data.StatusAudience
 import com.example.data.StatusMediaType
+import com.example.data.StatusReaction
+import com.example.data.StatusReactionType
 import com.example.data.StatusView
 import com.example.data.UserAccount
 import com.example.ui.components.CampusAvatar
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.LoadingSkeletonList
 import com.example.ui.components.OfficialAnnouncementPill
-import com.example.ui.components.formatRelativeTime
+import com.example.ui.components.formatRemainingExpiry
+import com.example.ui.components.formatStatusTimeAgo
 import com.example.ui.theme.CampusBlue
-import com.example.ui.theme.CampusCyan
-import com.example.ui.theme.CampusMagenta
-import com.example.ui.theme.CampusNavy
-import com.example.ui.theme.CampusViolet
 import com.example.viewmodel.UiState
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
 fun UpdatesTabScreen(
     me: UserAccount,
     statusesState: UiState<List<CampusStatus>>,
+    directory: List<DirectoryProfile>,
     connections: List<ConnectionRequest>,
     blockedUsers: List<BlockedUser>,
-    activeStatusViewsState: UiState<List<StatusView>>,
-    onPostStatus: (String, StatusAudience, AnnouncementKind, StatusMediaType, String, String?) -> Unit,
+    ownerStatusViews: List<StatusView>,
+    ownerStatusReactions: List<StatusReaction>,
+    myStatusReactions: Map<String, StatusReaction>,
+    onPostStatus: (String, StatusAudience, AnnouncementKind, StatusMediaType, String, String?, String?) -> Unit,
     onDeleteStatus: (String) -> Unit,
-    onOpenStatusForViewers: (String?) -> Unit,
-    onRecordView: (CampusStatus, String?) -> Unit
+    onRecordView: (CampusStatus) -> Unit,
+    onToggleReaction: (CampusStatus, StatusReactionType) -> Unit
 ) {
     var showCreateDialog by remember { mutableStateOf(false) }
-    var viewingGroup by remember { mutableStateOf<List<CampusStatus>?>(null) }
+    var viewingStatusIds by remember { mutableStateOf<List<String>?>(null) }
+    var showOwnerAnalytics by remember { mutableStateOf(false) }
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
+    // Keep expiry countdown & 24h auto-expiry filter accurate in real time
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(30_000L)
+            nowMs = System.currentTimeMillis()
+        }
+    }
 
     val blockedIds = remember(blockedUsers) { blockedUsers.map { it.blockedUid }.toSet() }
+    val directoryByUid = remember(directory) { directory.associateBy { it.userId } }
     val connectedIds = remember(connections, me.userId) {
         connections.filter { it.status == ConnectionStatus.ACCEPTED.name }
             .map { if (it.fromUid == me.userId) it.toUid else it.fromUid }
@@ -136,14 +145,18 @@ fun UpdatesTabScreen(
                 modifier = Modifier.padding(innerPadding)
             )
             is UiState.Success -> {
-                val visibleStatuses = remember(statusesState.data, me, connectedIds, blockedIds) {
+                val visibleStatuses = remember(statusesState.data, me, connectedIds, blockedIds, nowMs) {
                     statusesState.data.filter { st ->
                         if (st.authorUid in blockedIds) return@filter false
+                        val expMs = st.expiresAt?.toDate()?.time ?: Long.MAX_VALUE
+                        if (expMs <= nowMs) return@filter false
                         if (st.authorUid == me.userId) return@filter true
                         when (st.audience) {
                             StatusAudience.CONNECTIONS.name -> st.authorUid in connectedIds
-                            StatusAudience.BRANCH.name -> st.branch == me.branch
-                            StatusAudience.CONNECTIONS_AND_BRANCH.name -> st.authorUid in connectedIds || st.branch == me.branch
+                            StatusAudience.BRANCH.name ->
+                                me.accountType == AccountType.STUDENT.name && st.branch == me.branch
+                            StatusAudience.CONNECTIONS_AND_BRANCH.name ->
+                                st.authorUid in connectedIds || st.branch == me.branch
                             StatusAudience.CENTRAL.name -> true
                             else -> false
                         }
@@ -187,15 +200,18 @@ fun UpdatesTabScreen(
                         )
                     }
 
-                    // 1. My Status
+                    // 1. My Status Card
                     item {
+                        val totalViews = myStatuses.sumOf { it.viewerCount }
+                        val totalReactions = myStatuses.sumOf { it.reactionCount }
+                        val latestExpiry = myStatuses.maxByOrNull { it.expiresAt?.toDate()?.time ?: 0L }?.expiresAt
+
                         Card(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
                                     if (myStatuses.isNotEmpty()) {
-                                        onOpenStatusForViewers(myStatuses.first().id)
-                                        viewingGroup = myStatuses
+                                        viewingStatusIds = myStatuses.map { it.id }
                                     } else {
                                         showCreateDialog = true
                                     }
@@ -217,11 +233,33 @@ fun UpdatesTabScreen(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text("My Status", style = MaterialTheme.typography.titleMedium)
                                     Text(
-                                        text = if (myStatuses.isEmpty()) "Tap to share a 24-hour campus update"
-                                        else "${myStatuses.size} active update(s) • ${myStatuses.sumOf { it.viewerCount }} views",
+                                        text = if (myStatuses.isEmpty()) {
+                                            "Tap to share a 24-hour campus update"
+                                        } else {
+                                            "${myStatuses.size} active • $totalViews views • $totalReactions reactions"
+                                        },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
+                                    if (myStatuses.isNotEmpty()) {
+                                        Text(
+                                            text = "Expires in ${formatRemainingExpiry(latestExpiry, nowMs)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                                if (myStatuses.isNotEmpty()) {
+                                    IconButton(
+                                        onClick = { showOwnerAnalytics = true },
+                                        modifier = Modifier.testTag("my_status_analytics_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.BarChart,
+                                            contentDescription = "Who viewed my status",
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
                                 }
                                 OutlinedButton(onClick = { showCreateDialog = true }) {
                                     Text("Add")
@@ -245,8 +283,9 @@ fun UpdatesTabScreen(
                         items(facultyStatuses, key = { "fac_${it.id}" }) { status ->
                             StatusUpdateCard(
                                 status = status,
+                                authorAvatarBase64 = directoryByUid[status.authorUid]?.avatarBase64,
                                 isFacultySection = true,
-                                onClick = { viewingGroup = listOf(status) }
+                                onClick = { viewingStatusIds = listOf(status.id) }
                             )
                         }
                     }
@@ -268,14 +307,16 @@ fun UpdatesTabScreen(
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                 items(groupedByAuthor.entries.toList(), key = { it.key }) { (_, authorList) ->
                                     val first = authorList.first()
+                                    val avatar = directoryByUid[first.authorUid]?.avatarBase64
                                     Column(
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                         modifier = Modifier
                                             .width(78.dp)
-                                            .clickable { viewingGroup = authorList }
+                                            .clickable { viewingStatusIds = authorList.map { it.id } }
                                     ) {
                                         CampusAvatar(
                                             username = first.authorUsername,
+                                            avatarBase64 = avatar,
                                             size = 54.dp,
                                             hasStatusRing = true,
                                             isFaculty = first.authorAccountType == AccountType.FACULTY.name
@@ -308,13 +349,44 @@ fun UpdatesTabScreen(
                         items(centralStatuses, key = { "cen_${it.id}" }) { status ->
                             StatusUpdateCard(
                                 status = status,
+                                authorAvatarBase64 = directoryByUid[status.authorUid]?.avatarBase64,
                                 isFacultySection = status.authorAccountType == AccountType.FACULTY.name,
-                                onClick = { viewingGroup = listOf(status) }
+                                onClick = { viewingStatusIds = listOf(status.id) }
                             )
                         }
                     }
 
                     item { Spacer(modifier = Modifier.height(72.dp)) }
+                }
+
+                viewingStatusIds?.let { ids ->
+                    StatusViewerDialog(
+                        me = me,
+                        statusIds = ids,
+                        allVisibleStatuses = visibleStatuses,
+                        directoryByUid = directoryByUid,
+                        myReactions = myStatusReactions,
+                        ownerStatusViews = ownerStatusViews,
+                        ownerStatusReactions = ownerStatusReactions,
+                        onRecordView = onRecordView,
+                        onToggleReaction = onToggleReaction,
+                        onDelete = { statusId ->
+                            onDeleteStatus(statusId)
+                            viewingStatusIds = ids.filterNot { it == statusId }.takeIf { it.isNotEmpty() }
+                        },
+                        onDismiss = { viewingStatusIds = null }
+                    )
+                }
+
+                if (showOwnerAnalytics && myStatuses.isNotEmpty()) {
+                    OwnerStatusAnalyticsSheet(
+                        ownerStatuses = myStatuses,
+                        directoryByUid = directoryByUid,
+                        ownerStatusViews = ownerStatusViews,
+                        ownerStatusReactions = ownerStatusReactions,
+                        onDeleteStatus = onDeleteStatus,
+                        onDismiss = { showOwnerAnalytics = false }
+                    )
                 }
             }
         }
@@ -324,27 +396,9 @@ fun UpdatesTabScreen(
         CreateStatusDialog(
             me = me,
             onDismiss = { showCreateDialog = false },
-            onPost = { text, audience, kind, mediaType, bgHex, imgBase64 ->
-                onPostStatus(text, audience, kind, mediaType, bgHex, imgBase64)
+            onPost = { text, audience, kind, mediaType, bgHex, mediaBase64, mediaUrl ->
+                onPostStatus(text, audience, kind, mediaType, bgHex, mediaBase64, mediaUrl)
                 showCreateDialog = false
-            }
-        )
-    }
-
-    viewingGroup?.let { statuses ->
-        StatusViewerDialog(
-            me = me,
-            statuses = statuses,
-            activeStatusViewsState = activeStatusViewsState,
-            onLoadViewers = { onOpenStatusForViewers(it) },
-            onRecordView = onRecordView,
-            onDelete = { statusId ->
-                onDeleteStatus(statusId)
-                viewingGroup = null
-            },
-            onDismiss = {
-                onOpenStatusForViewers(null)
-                viewingGroup = null
             }
         )
     }
@@ -377,6 +431,7 @@ private fun EmptySectionNote(text: String) {
 @Composable
 private fun StatusUpdateCard(
     status: CampusStatus,
+    authorAvatarBase64: String?,
     isFacultySection: Boolean,
     onClick: () -> Unit
 ) {
@@ -391,6 +446,7 @@ private fun StatusUpdateCard(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 CampusAvatar(
                     username = status.authorUsername,
+                    avatarBase64 = authorAvatarBase64,
                     size = 40.dp,
                     hasStatusRing = true,
                     isFaculty = status.authorAccountType == AccountType.FACULTY.name
@@ -399,7 +455,7 @@ private fun StatusUpdateCard(
                 Column(modifier = Modifier.weight(1f)) {
                     Text("@${status.authorUsername}", style = MaterialTheme.typography.titleSmall)
                     Text(
-                        "${status.branch} • ${formatRelativeTime(status.createdAt)}",
+                        "${status.branch} • ${formatStatusTimeAgo(status.createdAt)}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -411,30 +467,126 @@ private fun StatusUpdateCard(
             if (status.text.isNotBlank()) {
                 Text(status.text, style = MaterialTheme.typography.bodyMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
             }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (status.mediaType == StatusMediaType.IMAGE.name) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.surfaceVariant
+                    ) {
+                        Text(
+                            text = "📷 Photo",
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                } else if (status.mediaType == StatusMediaType.VIDEO.name || status.mediaType == StatusMediaType.VIDEO_LINK.name) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.surfaceVariant
+                    ) {
+                        Text(
+                            text = "🎬 Video",
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Visibility,
+                        contentDescription = null,
+                        modifier = Modifier.size(14.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "${status.viewerCount}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (status.reactionCount > 0) {
+                    Text(
+                        text = "${status.reactionCount} reactions",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun CreateStatusDialog(
     me: UserAccount,
     onDismiss: () -> Unit,
-    onPost: (String, StatusAudience, AnnouncementKind, StatusMediaType, String, String?) -> Unit
+    onPost: (String, StatusAudience, AnnouncementKind, StatusMediaType, String, String?, String?) -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val defaultAudience = when (me.statusPrivacy) {
+        StatusAudience.BRANCH.name -> StatusAudience.BRANCH
+        StatusAudience.CENTRAL.name -> StatusAudience.CENTRAL
+        else -> StatusAudience.CONNECTIONS_AND_BRANCH
+    }
     var text by remember { mutableStateOf("") }
-    var audience by remember { mutableStateOf(StatusAudience.CONNECTIONS_AND_BRANCH) }
+    var audience by remember { mutableStateOf(defaultAudience) }
     var isOfficialAnnouncement by remember { mutableStateOf(false) }
     var selectedColorHex by remember { mutableStateOf("#1D63ED") }
+    var selectedMode by remember { mutableStateOf("TEXT") }
     var imageBase64 by remember { mutableStateOf<String?>(null) }
+    var videoBase64 by remember { mutableStateOf<String?>(null) }
+    var videoUrl by remember { mutableStateOf("") }
+    var mediaHint by remember { mutableStateOf<String?>(null) }
 
-    val colorChoices = listOf("#0B2545", "#1D63ED", "#7C3AED", "#DB2777", "#06B6D4")
+    val colorChoices = listOf("#0B2545", "#1D63ED", "#7C3AED", "#DB2777", "#06B6D4", "#0F766E")
+    val audienceOptions = listOf(
+        StatusAudience.BRANCH to "Your Branch",
+        StatusAudience.CONNECTIONS_AND_BRANCH to "Connections + Branch",
+        StatusAudience.CENTRAL to "Central Status"
+    )
+
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
         onResult = { uri ->
             if (uri != null) {
-                imageBase64 = MediaUtils.uriToCompressedBase64(context, uri)
+                scope.launch {
+                    val encoded = MediaUtils.uriToCompressedBase64Async(context, uri)
+                    if (encoded != null) {
+                        imageBase64 = encoded
+                        videoBase64 = null
+                        videoUrl = ""
+                        selectedMode = "IMAGE"
+                        mediaHint = null
+                    } else {
+                        mediaHint = "Unable to compress this image."
+                    }
+                }
+            }
+        }
+    )
+
+    val videoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+        onResult = { uri ->
+            if (uri != null) {
+                scope.launch {
+                    val encoded = MediaUtils.readVideoToBase64Async(context, uri)
+                    if (encoded != null) {
+                        videoBase64 = encoded
+                        imageBase64 = null
+                        selectedMode = "VIDEO"
+                        mediaHint = "Short video clip attached ✓"
+                    } else {
+                        mediaHint = "Short clip exceeds 320 KB inline limit — paste a hosted MP4 video URL below instead."
+                    }
+                }
             }
         }
     )
@@ -443,35 +595,101 @@ private fun CreateStatusDialog(
         onDismissRequest = onDismiss,
         title = { Text("New 24-Hour Status") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(
+                        selected = selectedMode == "TEXT",
+                        onClick = {
+                            selectedMode = "TEXT"
+                            imageBase64 = null
+                            videoBase64 = null
+                            videoUrl = ""
+                            mediaHint = null
+                        },
+                        label = { Text("Text") }
+                    )
+                    FilterChip(
+                        selected = selectedMode == "IMAGE",
+                        onClick = {
+                            selectedMode = "IMAGE"
+                            photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        },
+                        leadingIcon = { Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        label = { Text(if (imageBase64 != null) "Photo ✓" else "Photo") }
+                    )
+                    FilterChip(
+                        selected = selectedMode == "VIDEO",
+                        onClick = {
+                            selectedMode = "VIDEO"
+                            mediaHint = null
+                        },
+                        leadingIcon = { Icon(Icons.Default.Videocam, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        label = { Text(if (videoBase64 != null || videoUrl.isNotBlank()) "Video ✓" else "Video") }
+                    )
+                }
+
                 OutlinedTextField(
                     value = text,
                     onValueChange = { text = it.take(1000) },
-                    label = { Text("Share an update with campus...") },
-                    minLines = 3,
-                    maxLines = 5,
+                    label = { Text(if (selectedMode == "TEXT") "Share an update with campus..." else "Caption (optional)") },
+                    minLines = 2,
+                    maxLines = 4,
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("status_text_input")
                 )
 
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = {
-                        photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                    }) {
-                        Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(if (imageBase64 == null) "Attach Photo" else "Photo Attached ✓")
-                    }
-                    if (imageBase64 != null) {
-                        TextButton(onClick = { imageBase64 = null }) { Text("Remove") }
+                if (selectedMode == "IMAGE") {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = {
+                            photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        }) {
+                            Text(if (imageBase64 == null) "Choose Photo" else "Change Photo")
+                        }
+                        if (imageBase64 != null) {
+                            TextButton(onClick = { imageBase64 = null }) { Text("Remove") }
+                        }
                     }
                 }
 
+                if (selectedMode == "VIDEO") {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = {
+                            videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                        }) {
+                            Text(if (videoBase64 == null) "Pick Short Video" else "Video Attached ✓")
+                        }
+                        if (videoBase64 != null) {
+                            TextButton(onClick = { videoBase64 = null }) { Text("Remove") }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = videoUrl,
+                        onValueChange = {
+                            videoUrl = it.take(900)
+                            if (it.isNotBlank()) videoBase64 = null
+                        },
+                        label = { Text("Or paste direct MP4 / video URL") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                if (!mediaHint.isNullOrBlank()) {
+                    Text(
+                        text = mediaHint!!,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.secondary
+                    )
+                }
+
                 Text("Background Theme", style = MaterialTheme.typography.labelMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     colorChoices.forEach { hex ->
-                        val color = parseHexColor(hex)
+                        val color = parseStatusHexColor(hex)
                         Box(
                             modifier = Modifier
                                 .size(28.dp)
@@ -492,15 +710,9 @@ private fun CreateStatusDialog(
                     }
                 }
 
-                Text("Who can view this status?", style = MaterialTheme.typography.labelMedium)
+                Text("Status Privacy", style = MaterialTheme.typography.labelMedium)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(StatusAudience.entries) { aud ->
-                        val label = when (aud) {
-                            StatusAudience.CONNECTIONS -> "Connections"
-                            StatusAudience.BRANCH -> "Branch"
-                            StatusAudience.CONNECTIONS_AND_BRANCH -> "Connections + Branch"
-                            StatusAudience.CENTRAL -> "Central"
-                        }
+                    items(audienceOptions) { (aud, label) ->
                         FilterChip(
                             selected = audience == aud,
                             onClick = { audience = aud },
@@ -523,6 +735,8 @@ private fun CreateStatusDialog(
             }
         },
         confirmButton = {
+            val cleanUrl = videoUrl.trim().takeIf { it.isNotBlank() }
+            val canPost = text.isNotBlank() || imageBase64 != null || videoBase64 != null || cleanUrl != null
             Button(
                 onClick = {
                     val kind = when {
@@ -530,10 +744,15 @@ private fun CreateStatusDialog(
                         me.accountType == AccountType.FACULTY.name -> AnnouncementKind.FACULTY_PERSONAL
                         else -> AnnouncementKind.PERSONAL
                     }
-                    val mediaType = if (imageBase64 != null) StatusMediaType.IMAGE else StatusMediaType.TEXT
-                    onPost(text, audience, kind, mediaType, selectedColorHex, imageBase64)
+                    val (mediaType, encodedMedia, finalUrl) = when {
+                        videoBase64 != null -> Triple(StatusMediaType.VIDEO, videoBase64, null)
+                        cleanUrl != null -> Triple(StatusMediaType.VIDEO_LINK, null, cleanUrl)
+                        imageBase64 != null -> Triple(StatusMediaType.IMAGE, imageBase64, null)
+                        else -> Triple(StatusMediaType.TEXT, null, null)
+                    }
+                    onPost(text, audience, kind, mediaType, selectedColorHex, encodedMedia, finalUrl)
                 },
-                enabled = text.isNotBlank() || imageBase64 != null,
+                enabled = canPost,
                 modifier = Modifier.testTag("post_status_button")
             ) {
                 Text("Post")
@@ -543,220 +762,4 @@ private fun CreateStatusDialog(
             TextButton(onClick = onDismiss) { Text("Cancel") }
         }
     )
-}
-
-@Composable
-private fun StatusViewerDialog(
-    me: UserAccount,
-    statuses: List<CampusStatus>,
-    activeStatusViewsState: UiState<List<StatusView>>,
-    onLoadViewers: (String?) -> Unit,
-    onRecordView: (CampusStatus, String?) -> Unit,
-    onDelete: (String) -> Unit,
-    onDismiss: () -> Unit
-) {
-    var index by remember { mutableIntStateOf(0) }
-    var progress by remember(index) { mutableStateOf(0f) }
-    var showViewersSheet by remember { mutableStateOf(false) }
-
-    val current = statuses.getOrNull(index) ?: return
-    val isMine = current.authorUid == me.userId
-
-    LaunchedEffect(current.id) {
-        onRecordView(current, null)
-        if (isMine) onLoadViewers(current.id)
-        progress = 0f
-        while (progress < 1f) {
-            delay(60L)
-            progress += 0.012f
-        }
-        if (index < statuses.lastIndex) {
-            index++
-        } else {
-            onDismiss()
-        }
-    }
-
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(parseHexColor(current.backgroundColorHex))
-                .padding(16.dp)
-        ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                // Progress Bars
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    statuses.forEachIndexed { idx, _ ->
-                        LinearProgressIndicator(
-                            progress = {
-                                when {
-                                    idx < index -> 1f
-                                    idx == index -> progress.coerceIn(0f, 1f)
-                                    else -> 0f
-                                }
-                            },
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(3.dp)
-                                .clip(RoundedCornerShape(50)),
-                            color = Color.White,
-                            trackColor = Color.White.copy(alpha = 0.3f)
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                // Author Header
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    CampusAvatar(username = current.authorUsername, size = 38.dp)
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("@${current.authorUsername}", style = MaterialTheme.typography.titleSmall, color = Color.White)
-                        Text(
-                            "${formatRelativeTime(current.createdAt)} • ${current.audience.replace("_", " ")}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color.White.copy(alpha = 0.8f)
-                        )
-                    }
-                    if (isMine) {
-                        IconButton(onClick = { showViewersSheet = true }) {
-                            Icon(Icons.Default.Visibility, contentDescription = "Viewers", tint = Color.White)
-                        }
-                        IconButton(onClick = { onDelete(current.id) }) {
-                            Icon(Icons.Default.Delete, contentDescription = "Delete status", tint = Color.White)
-                        }
-                    }
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Default.Close, contentDescription = "Close viewer", tint = Color.White)
-                    }
-                }
-
-                // Body (tap left/right to navigate)
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Row(modifier = Modifier.fillMaxSize()) {
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxSize()
-                                .clickable { if (index > 0) index-- }
-                        )
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxSize()
-                                .clickable {
-                                    if (index < statuses.lastIndex) index++ else onDismiss()
-                                }
-                        )
-                    }
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                        modifier = Modifier.padding(16.dp)
-                    ) {
-                        val bmp = remember(current.mediaBase64) { MediaUtils.decodeBase64ToImageBitmap(current.mediaBase64) }
-                        if (bmp != null) {
-                            Image(
-                                bitmap = bmp,
-                                contentDescription = "Status media",
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(340.dp)
-                                    .clip(MaterialTheme.shapes.large),
-                                contentScale = ContentScale.Fit
-                            )
-                            Spacer(modifier = Modifier.height(16.dp))
-                        }
-                        if (current.text.isNotBlank()) {
-                            Text(
-                                text = current.text,
-                                style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Medium),
-                                color = Color.White,
-                                textAlign = TextAlign.Center
-                            )
-                        }
-                    }
-                }
-
-                // Reaction bar
-                if (!isMine) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 12.dp),
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        listOf("👏", "🔥", "❤️", "🎓").forEach { emoji ->
-                            Surface(
-                                shape = CircleShape,
-                                color = Color.White.copy(alpha = 0.2f),
-                                modifier = Modifier
-                                    .padding(horizontal = 6.dp)
-                                    .clickable { onRecordView(current, emoji) }
-                            ) {
-                                Text(emoji, modifier = Modifier.padding(10.dp), style = MaterialTheme.typography.titleLarge)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    if (showViewersSheet) {
-        val viewers = (activeStatusViewsState as? UiState.Success)?.data.orEmpty()
-        AlertDialog(
-            onDismissRequest = { showViewersSheet = false },
-            title = { Text("Status Viewers (${viewers.size})") },
-            text = {
-                if (viewers.isEmpty()) {
-                    Text("No views recorded yet.")
-                } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        viewers.forEach { v ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text("@${v.viewerUsername}", style = MaterialTheme.typography.bodyMedium)
-                                Text(
-                                    v.reactionEmoji ?: formatRelativeTime(v.viewedAt),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showViewersSheet = false }) { Text("Done") }
-            }
-        )
-    }
-}
-
-private fun parseHexColor(hex: String): Color = when (hex.uppercase()) {
-    "#0B2545" -> CampusNavy
-    "#1D63ED" -> CampusBlue
-    "#7C3AED" -> CampusViolet
-    "#DB2777" -> CampusMagenta
-    "#06B6D4" -> CampusCyan
-    else -> CampusNavy
 }

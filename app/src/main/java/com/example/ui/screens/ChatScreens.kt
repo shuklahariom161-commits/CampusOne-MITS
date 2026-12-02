@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -42,6 +41,7 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.People
+import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.VolumeOff
@@ -52,6 +52,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -64,8 +65,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -78,6 +81,9 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.data.AccountType
 import com.example.data.BlockedUser
 import com.example.data.ChatMessage
@@ -87,15 +93,19 @@ import com.example.data.Conversation
 import com.example.data.DirectoryProfile
 import com.example.data.MediaUtils
 import com.example.data.MessageType
-import com.example.data.OnlineVisibility
 import com.example.data.UserAccount
+import com.example.data.UserConnections
 import com.example.ui.components.CampusAvatar
 import com.example.ui.components.EmptyStateView
+import com.example.ui.components.ErrorStateCard
 import com.example.ui.components.LoadingSkeletonList
 import com.example.ui.components.ReportSheetDialog
 import com.example.ui.components.formatRelativeTime
+import com.example.ui.components.formatStatusTimeAgo
+import com.example.ui.components.rememberBase64ImageBitmap
 import com.example.ui.theme.CampusCyan
 import com.example.viewmodel.UiState
+import kotlinx.coroutines.launch
 
 @Composable
 fun ChatTabScreen(
@@ -103,8 +113,9 @@ fun ChatTabScreen(
     conversationsState: UiState<List<Conversation>>,
     activeConversationId: String?,
     activeMessagesState: UiState<List<ChatMessage>>,
-    directory: List<DirectoryProfile>,
-    connections: List<ConnectionRequest>,
+    directoryState: UiState<List<DirectoryProfile>>,
+    connectionsState: UiState<List<ConnectionRequest>>,
+    userConnections: UserConnections?,
     blockedUsers: List<BlockedUser>,
     unreadNotificationCount: Int,
     onSelectConversation: (String?) -> Unit,
@@ -113,7 +124,7 @@ fun ChatTabScreen(
     onRespondConnectionRequest: (ConnectionRequest, ConnectionStatus) -> Unit,
     onRemoveConnection: (String) -> Unit,
     onStartChatWith: (DirectoryProfile) -> Unit,
-    onSendMessage: (Conversation, String, MessageType, String?, String?, String?, ChatMessage?) -> Unit,
+    onSendMessage: (Conversation, String, MessageType, String?, String?, String?, ChatMessage?, (Result<Unit>) -> Unit) -> Unit,
     onMarkRead: (Conversation, List<ChatMessage>) -> Unit,
     onSetTyping: (Conversation, Boolean) -> Unit,
     onToggleReaction: (String, ChatMessage, String) -> Unit,
@@ -123,16 +134,26 @@ fun ChatTabScreen(
     onBlockUser: (String, String) -> Unit,
     onReport: (String, String, String, String, String) -> Unit
 ) {
+    val directory = (directoryState as? UiState.Success)?.data.orEmpty()
+    val connections = (connectionsState as? UiState.Success)?.data.orEmpty()
     var showConnectionsSheet by remember { mutableStateOf(false) }
+    var connectionsInitialTab by remember { mutableIntStateOf(0) }
     val pendingIncomingCount = remember(connections, me.userId) {
         connections.count { it.status == ConnectionStatus.PENDING.name && it.toUid == me.userId }
+    }
+    val connectedUidSet = remember(connections, userConnections, me.userId) {
+        val acceptedFromRequests = connections
+            .filter { it.status == ConnectionStatus.ACCEPTED.name }
+            .map { if (it.fromUid == me.userId) it.toUid else it.fromUid }
+        (acceptedFromRequests + userConnections?.connectedUserIds.orEmpty()).toSet()
     }
     val blockedIds = remember(blockedUsers) { blockedUsers.map { it.blockedUid }.toSet() }
     val allConversations = (conversationsState as? UiState.Success)?.data.orEmpty()
     val activeConversation = allConversations.firstOrNull { it.id == activeConversationId }
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val isWide = maxWidth >= 720.dp
+    Box(modifier = Modifier.fillMaxSize()) {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val isWide = maxWidth >= 720.dp
 
         if (isWide) {
             Row(modifier = Modifier.fillMaxSize()) {
@@ -141,11 +162,23 @@ fun ChatTabScreen(
                     conversationsState = conversationsState,
                     activeConversationId = activeConversationId,
                     directory = directory,
+                    connectedUidSet = connectedUidSet,
                     blockedIds = blockedIds,
                     pendingRequestsCount = pendingIncomingCount,
                     unreadNotificationCount = unreadNotificationCount,
                     onSelectConversation = onSelectConversation,
-                    onOpenConnections = { showConnectionsSheet = true },
+                    onOpenFindConnections = {
+                        connectionsInitialTab = 0
+                        showConnectionsSheet = true
+                    },
+                    onOpenConnectionsList = {
+                        connectionsInitialTab = if (pendingIncomingCount > 0) 2 else 1
+                        showConnectionsSheet = true
+                    },
+                    onOpenRequests = {
+                        connectionsInitialTab = 2
+                        showConnectionsSheet = true
+                    },
                     onOpenNotifications = onOpenNotifications,
                     onUpdateConvPref = onUpdateConvPref,
                     onBlockUser = onBlockUser,
@@ -165,11 +198,13 @@ fun ChatTabScreen(
                         .fillMaxHeight()
                 ) {
                     if (activeConversation != null) {
+                        val activePeerUid = activeConversation.peerUid(me.userId)
                         ChatThreadPane(
                             me = me,
                             conversation = activeConversation,
                             messagesState = activeMessagesState,
-                            peerProfile = directory.firstOrNull { it.userId == activeConversation.peerUid(me.userId) },
+                            peerProfile = directory.firstOrNull { it.userId == activePeerUid },
+                            isPeerConnected = activePeerUid in connectedUidSet,
                             showBackButton = false,
                             onBack = { onSelectConversation(null) },
                             onSendMessage = onSendMessage,
@@ -186,9 +221,12 @@ fun ChatTabScreen(
                         EmptyStateView(
                             icon = Icons.AutoMirrored.Filled.Chat,
                             title = "Select a conversation",
-                            subtitle = "Pick a chat on the left or open Campus Connections to message classmates and faculty.",
-                            actionLabel = "Open Connections",
-                            onAction = { showConnectionsSheet = true },
+                            subtitle = "Pick a chat on the left or open Find Connections to message classmates and faculty.",
+                            actionLabel = "Find Connections",
+                            onAction = {
+                                connectionsInitialTab = 0
+                                showConnectionsSheet = true
+                            },
                             modifier = Modifier.align(Alignment.Center)
                         )
                     }
@@ -197,11 +235,13 @@ fun ChatTabScreen(
         } else {
             if (activeConversation != null) {
                 BackHandler { onSelectConversation(null) }
+                val activePeerUid = activeConversation.peerUid(me.userId)
                 ChatThreadPane(
                     me = me,
                     conversation = activeConversation,
                     messagesState = activeMessagesState,
-                    peerProfile = directory.firstOrNull { it.userId == activeConversation.peerUid(me.userId) },
+                    peerProfile = directory.firstOrNull { it.userId == activePeerUid },
+                    isPeerConnected = activePeerUid in connectedUidSet,
                     showBackButton = true,
                     onBack = { onSelectConversation(null) },
                     onSendMessage = onSendMessage,
@@ -220,11 +260,23 @@ fun ChatTabScreen(
                     conversationsState = conversationsState,
                     activeConversationId = activeConversationId,
                     directory = directory,
+                    connectedUidSet = connectedUidSet,
                     blockedIds = blockedIds,
                     pendingRequestsCount = pendingIncomingCount,
                     unreadNotificationCount = unreadNotificationCount,
                     onSelectConversation = onSelectConversation,
-                    onOpenConnections = { showConnectionsSheet = true },
+                    onOpenFindConnections = {
+                        connectionsInitialTab = 0
+                        showConnectionsSheet = true
+                    },
+                    onOpenConnectionsList = {
+                        connectionsInitialTab = if (pendingIncomingCount > 0) 2 else 1
+                        showConnectionsSheet = true
+                    },
+                    onOpenRequests = {
+                        connectionsInitialTab = 2
+                        showConnectionsSheet = true
+                    },
                     onOpenNotifications = onOpenNotifications,
                     onUpdateConvPref = onUpdateConvPref,
                     onBlockUser = onBlockUser,
@@ -233,27 +285,30 @@ fun ChatTabScreen(
                 )
             }
         }
-    }
+        }
 
-    if (showConnectionsSheet) {
-        ConnectionsSheet(
-            me = me,
-            directory = directory,
-            connections = connections,
-            blockedUsers = blockedUsers,
-            onDismiss = { showConnectionsSheet = false },
-            onSendRequest = onSendConnectionRequest,
-            onRespondRequest = onRespondConnectionRequest,
-            onRemoveConnection = onRemoveConnection,
-            onStartChat = { peer ->
-                showConnectionsSheet = false
-                onStartChatWith(peer)
-            },
-            onBlockUser = onBlockUser,
-            onReportUser = { uid, username, reason, details ->
-                onReport("USER", uid, "@$username", reason, details)
-            }
-        )
+        if (showConnectionsSheet) {
+            ConnectionsSheet(
+                me = me,
+                directoryState = directoryState,
+                connectionsState = connectionsState,
+                userConnections = userConnections,
+                blockedUsers = blockedUsers,
+                initialTab = connectionsInitialTab,
+                onDismiss = { showConnectionsSheet = false },
+                onSendRequest = onSendConnectionRequest,
+                onRespondRequest = onRespondConnectionRequest,
+                onRemoveConnection = onRemoveConnection,
+                onStartChat = { peer ->
+                    showConnectionsSheet = false
+                    onStartChatWith(peer)
+                },
+                onBlockUser = onBlockUser,
+                onReportUser = { uid, username, reason, details ->
+                    onReport("USER", uid, "@$username", reason, details)
+                }
+            )
+        }
     }
 }
 
@@ -263,11 +318,14 @@ private fun ConversationListPane(
     conversationsState: UiState<List<Conversation>>,
     activeConversationId: String?,
     directory: List<DirectoryProfile>,
+    connectedUidSet: Set<String>,
     blockedIds: Set<String>,
     pendingRequestsCount: Int,
     unreadNotificationCount: Int,
     onSelectConversation: (String?) -> Unit,
-    onOpenConnections: () -> Unit,
+    onOpenFindConnections: () -> Unit,
+    onOpenConnectionsList: () -> Unit,
+    onOpenRequests: () -> Unit,
     onOpenNotifications: () -> Unit,
     onUpdateConvPref: (Conversation, Boolean, Boolean, Boolean, Boolean) -> Unit,
     onBlockUser: (String, String) -> Unit,
@@ -284,7 +342,7 @@ private fun ConversationListPane(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text("Chat", style = MaterialTheme.typography.headlineMedium)
                 Text(
                     me.collegeName,
@@ -296,7 +354,7 @@ private fun ConversationListPane(
             }
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 IconButton(
-                    onClick = onOpenConnections,
+                    onClick = onOpenConnectionsList,
                     modifier = Modifier.testTag("open_connections_button")
                 ) {
                     BadgedBox(badge = {
@@ -314,6 +372,33 @@ private fun ConversationListPane(
                     }) {
                         Icon(Icons.Default.Notifications, contentDescription = "Notifications")
                     }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            FilledTonalButton(
+                onClick = onOpenFindConnections,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("find_connections_button")
+            ) {
+                Icon(Icons.Default.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Find Connections")
+            }
+            if (pendingRequestsCount > 0) {
+                FilledTonalButton(
+                    onClick = onOpenRequests,
+                    modifier = Modifier.testTag("pending_requests_shortcut_button")
+                ) {
+                    Text("$pendingRequestsCount Requests")
                 }
             }
         }
@@ -372,7 +457,7 @@ private fun ConversationListPane(
                         title = if (filterMode == "ARCHIVED") "No archived chats" else "Start a campus conversation",
                         subtitle = "Find students and faculty from ${me.collegeName} via Connections.",
                         actionLabel = "Find Connections",
-                        onAction = onOpenConnections
+                        onAction = onOpenFindConnections
                     )
                 } else {
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -380,7 +465,7 @@ private fun ConversationListPane(
                             val peerUid = conv.peerUid(me.userId)
                             val peerName = conv.peerUsername(me.userId)
                             val peer = directory.firstOrNull { it.userId == peerUid }
-                            val isOnline = peer != null && peer.onlineNow && peer.onlineVisibility == OnlineVisibility.EVERYONE.name
+                            val isOnline = peer?.isVisibleOnline(peerUid in connectedUidSet) == true
                             val isPinned = me.userId in conv.pinnedBy
                             val isMuted = me.userId in conv.mutedBy
                             val isArchived = me.userId in conv.archivedBy
@@ -507,9 +592,10 @@ private fun ChatThreadPane(
     conversation: Conversation,
     messagesState: UiState<List<ChatMessage>>,
     peerProfile: DirectoryProfile?,
+    isPeerConnected: Boolean,
     showBackButton: Boolean,
     onBack: () -> Unit,
-    onSendMessage: (Conversation, String, MessageType, String?, String?, String?, ChatMessage?) -> Unit,
+    onSendMessage: (Conversation, String, MessageType, String?, String?, String?, ChatMessage?, (Result<Unit>) -> Unit) -> Unit,
     onMarkRead: (Conversation, List<ChatMessage>) -> Unit,
     onSetTyping: (Conversation, Boolean) -> Unit,
     onToggleReaction: (String, ChatMessage, String) -> Unit,
@@ -520,26 +606,32 @@ private fun ChatThreadPane(
     onReport: (String, String, String, String, String) -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val peerUid = conversation.peerUid(me.userId)
     val peerName = conversation.peerUsername(me.userId)
-    val isPeerOnline = peerProfile != null && peerProfile.onlineNow && peerProfile.onlineVisibility == OnlineVisibility.EVERYONE.name
+    val canSeePresence = peerProfile?.canViewerSeePresence(isPeerConnected) == true
+    val isPeerOnline = peerProfile?.isVisibleOnline(isPeerConnected) == true
     val isPeerTyping = peerUid in conversation.typingUids
 
     var composerText by remember { mutableStateOf("") }
     var replyTarget by remember { mutableStateOf<ChatMessage?>(null) }
     var editingMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var selectedMessageForActions by remember { mutableStateOf<ChatMessage?>(null) }
+    var previewImageBase64 by remember { mutableStateOf<String?>(null) }
+    var inspectedDocument by remember { mutableStateOf<ChatMessage?>(null) }
     var showAttachMenu by remember { mutableStateOf(false) }
     var showEmojiBar by remember { mutableStateOf(false) }
     var showMessageSearch by remember { mutableStateOf(false) }
     var messageSearchQuery by remember { mutableStateOf("") }
     var showHeaderMenu by remember { mutableStateOf(false) }
     var reportTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var isSending by remember { mutableStateOf(false) }
+    var mediaStatusNote by remember { mutableStateOf<String?>(null) }
 
     val listState = rememberLazyListState()
     val messages = (messagesState as? UiState.Success)?.data.orEmpty()
 
-    LaunchedEffect(conversation.id, messages.size) {
+    LaunchedEffect(conversation.id, messages.size, me.readReceiptsEnabled) {
         if (messages.isNotEmpty()) {
             onMarkRead(conversation, messages)
             listState.animateScrollToItem(messages.lastIndex)
@@ -550,11 +642,31 @@ private fun ChatThreadPane(
         contract = ActivityResultContracts.PickVisualMedia(),
         onResult = { uri ->
             if (uri != null) {
-                val base64 = MediaUtils.uriToCompressedBase64(context, uri)
-                if (base64 != null) {
-                    onSendMessage(conversation, composerText, MessageType.IMAGE, "image.jpg", "image/jpeg", base64, replyTarget)
-                    composerText = ""
-                    replyTarget = null
+                scope.launch {
+                    isSending = true
+                    mediaStatusNote = null
+                    val base64 = MediaUtils.uriToCompressedBase64Async(context, uri)
+                    if (base64 != null) {
+                        onSendMessage(
+                            conversation,
+                            composerText,
+                            MessageType.IMAGE,
+                            "image.jpg",
+                            "image/jpeg",
+                            base64,
+                            replyTarget
+                        ) { res ->
+                            isSending = false
+                            if (res.isSuccess) {
+                                composerText = ""
+                                replyTarget = null
+                                onSetTyping(conversation, false)
+                            }
+                        }
+                    } else {
+                        isSending = false
+                        mediaStatusNote = "Selected image could not be compressed below 220 KB."
+                    }
                 }
             }
         }
@@ -564,18 +676,36 @@ private fun ChatThreadPane(
         contract = ActivityResultContracts.OpenDocument(),
         onResult = { uri ->
             if (uri != null) {
-                val info = MediaUtils.readDocumentMetadata(context, uri)
-                onSendMessage(conversation, composerText.ifBlank { "Shared file: ${info.name}" }, MessageType.DOCUMENT, info.name, info.mimeType, info.base64Content, replyTarget)
-                composerText = ""
-                replyTarget = null
+                scope.launch {
+                    isSending = true
+                    mediaStatusNote = null
+                    val info = MediaUtils.readDocumentMetadataAsync(context, uri)
+                    onSendMessage(
+                        conversation,
+                        composerText.ifBlank { "Shared file: ${info.name}" },
+                        MessageType.DOCUMENT,
+                        info.name,
+                        info.mimeType,
+                        info.base64Content,
+                        replyTarget
+                    ) { res ->
+                        isSending = false
+                        if (res.isSuccess) {
+                            composerText = ""
+                            replyTarget = null
+                            onSetTyping(conversation, false)
+                            mediaStatusNote = if (info.base64Content == null && info.sizeBytes > 200_000L) {
+                                "File exceeded 200 KB inline limit — shared file details with @$peerName."
+                            } else null
+                        }
+                    }
+                }
             }
         }
     )
 
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .imePadding()
+        modifier = Modifier.fillMaxSize()
     ) {
         // Header
         Surface(tonalElevation = 2.dp, modifier = Modifier.fillMaxWidth()) {
@@ -605,10 +735,13 @@ private fun ChatThreadPane(
                             text = when {
                                 isPeerTyping -> "typing..."
                                 isPeerOnline -> "Online"
+                                canSeePresence && peerProfile?.lastSeenAt != null -> "last seen ${formatStatusTimeAgo(peerProfile.lastSeenAt)}"
                                 else -> peerProfile?.branch?.ifBlank { "Campus member" } ?: "Campus member"
                             },
                             style = MaterialTheme.typography.bodySmall,
-                            color = if (isPeerTyping) CampusCyan else MaterialTheme.colorScheme.onSurfaceVariant
+                            color = if (isPeerTyping || isPeerOnline) CampusCyan else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                     IconButton(onClick = { showMessageSearch = !showMessageSearch }) {
@@ -658,136 +791,168 @@ private fun ChatThreadPane(
             else messages.filter { it.text.contains(messageSearchQuery, ignoreCase = true) || (it.attachmentName?.contains(messageSearchQuery, ignoreCase = true) == true) }
         }
 
-        LazyColumn(
-            state = listState,
+        Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            item { Spacer(modifier = Modifier.height(6.dp)) }
-            items(displayedMessages, key = { it.id }) { msg ->
-                val isMine = msg.senderUid == me.userId
-                val bubbleColor = if (isMine) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant
-                val textColor = if (isMine) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
-
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalAlignment = if (isMine) Alignment.End else Alignment.Start
+            when (messagesState) {
+                is UiState.Loading -> LoadingSkeletonList()
+                is UiState.Error -> Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .widthIn(max = 310.dp)
-                            .clip(
-                                RoundedCornerShape(
-                                    topStart = 18.dp,
-                                    topEnd = 18.dp,
-                                    bottomStart = if (isMine) 18.dp else 4.dp,
-                                    bottomEnd = if (isMine) 4.dp else 18.dp
-                                )
-                            )
-                            .background(bubbleColor)
-                            .clickable { selectedMessageForActions = msg }
-                            .padding(horizontal = 14.dp, vertical = 10.dp)
-                    ) {
-                        if (!msg.replyToPreview.isNullOrBlank()) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(bottom = 6.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(Color.Black.copy(alpha = 0.14f))
-                                    .padding(8.dp)
-                            ) {
-                                Text(
-                                    text = msg.replyToPreview,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = textColor.copy(alpha = 0.85f),
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                        if (msg.messageType == MessageType.IMAGE.name && !msg.mediaBase64.isNullOrBlank()) {
-                            val bmp = remember(msg.mediaBase64) { MediaUtils.decodeBase64ToImageBitmap(msg.mediaBase64) }
-                            if (bmp != null) {
-                                Image(
-                                    bitmap = bmp,
-                                    contentDescription = "Shared photo",
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(180.dp)
-                                        .clip(RoundedCornerShape(12.dp)),
-                                    contentScale = ContentScale.Crop
-                                )
-                                Spacer(modifier = Modifier.height(6.dp))
-                            }
-                        }
-                        if (msg.messageType == MessageType.DOCUMENT.name && !msg.attachmentName.isNullOrBlank()) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(Color.Black.copy(alpha = 0.12f))
-                                    .padding(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(Icons.Default.Description, contentDescription = null, tint = textColor)
-                                Text(msg.attachmentName, style = MaterialTheme.typography.bodySmall, color = textColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            Spacer(modifier = Modifier.height(4.dp))
-                        }
-                        if (msg.text.isNotBlank()) {
-                            Text(
-                                text = msg.text,
-                                style = MaterialTheme.typography.bodyMedium.copy(
-                                    fontStyle = if (msg.deletedFlag) FontStyle.Italic else FontStyle.Normal
-                                ),
-                                color = textColor
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ErrorStateCard(message = messagesState.message)
+                }
+                is UiState.Success -> {
+                    if (displayedMessages.isEmpty()) {
+                        EmptyStateView(
+                            icon = Icons.AutoMirrored.Filled.Chat,
+                            title = if (messageSearchQuery.isNotBlank()) "No matching messages" else "No messages yet",
+                            subtitle = if (messageSearchQuery.isNotBlank()) "Try searching with another word." else "Say hello to @$peerName to start chatting.",
+                            modifier = Modifier.align(Alignment.Center)
+                        )
+                    } else {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            if (msg.editedFlag && !msg.deletedFlag) {
-                                Text("edited", style = MaterialTheme.typography.labelSmall, color = textColor.copy(alpha = 0.7f))
+                            item { Spacer(modifier = Modifier.height(6.dp)) }
+                            items(displayedMessages, key = { it.id }) { msg ->
+                                val isMine = msg.senderUid == me.userId
+                                val bubbleColor = if (isMine) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant
+                                val textColor = if (isMine) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalAlignment = if (isMine) Alignment.End else Alignment.Start
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .widthIn(max = 310.dp)
+                                            .clip(
+                                                RoundedCornerShape(
+                                                    topStart = 18.dp,
+                                                    topEnd = 18.dp,
+                                                    bottomStart = if (isMine) 18.dp else 4.dp,
+                                                    bottomEnd = if (isMine) 4.dp else 18.dp
+                                                )
+                                            )
+                                            .background(bubbleColor)
+                                            .clickable { selectedMessageForActions = msg }
+                                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                                    ) {
+                                        if (!msg.replyToPreview.isNullOrBlank()) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(bottom = 6.dp)
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(Color.Black.copy(alpha = 0.14f))
+                                                    .padding(8.dp)
+                                            ) {
+                                                Text(
+                                                    text = msg.replyToPreview,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = textColor.copy(alpha = 0.85f),
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                        if (!msg.deletedFlag && msg.messageType == MessageType.IMAGE.name && !msg.mediaBase64.isNullOrBlank()) {
+                                            val bmp = rememberBase64ImageBitmap(msg.mediaBase64)
+                                            if (bmp != null) {
+                                                Image(
+                                                    bitmap = bmp,
+                                                    contentDescription = "Shared photo",
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(180.dp)
+                                                        .clip(RoundedCornerShape(12.dp))
+                                                        .clickable { previewImageBase64 = msg.mediaBase64 },
+                                                    contentScale = ContentScale.Crop
+                                                )
+                                                Spacer(modifier = Modifier.height(6.dp))
+                                            }
+                                        }
+                                        if (!msg.deletedFlag && msg.messageType == MessageType.DOCUMENT.name && !msg.attachmentName.isNullOrBlank()) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(Color.Black.copy(alpha = 0.12f))
+                                                    .clickable { inspectedDocument = msg }
+                                                    .padding(8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Icon(Icons.Default.Description, contentDescription = null, tint = textColor)
+                                                Text(msg.attachmentName, style = MaterialTheme.typography.bodySmall, color = textColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            }
+                                            Spacer(modifier = Modifier.height(4.dp))
+                                        }
+                                        if (msg.text.isNotBlank()) {
+                                            Text(
+                                                text = msg.text,
+                                                style = MaterialTheme.typography.bodyMedium.copy(
+                                                    fontStyle = if (msg.deletedFlag) FontStyle.Italic else FontStyle.Normal
+                                                ),
+                                                color = textColor
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            if (msg.editedFlag && !msg.deletedFlag) {
+                                                Text("edited", style = MaterialTheme.typography.labelSmall, color = textColor.copy(alpha = 0.7f))
+                                            }
+                                            Text(
+                                                text = formatRelativeTime(msg.createdAt),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = textColor.copy(alpha = 0.75f)
+                                            )
+                                            if (isMine) {
+                                                val isRead = peerUid in msg.readBy && me.readReceiptsEnabled && (peerProfile?.readReceiptsEnabled != false)
+                                                val isDelivered = peerUid in msg.deliveredTo || isRead
+                                                Icon(
+                                                    imageVector = if (isDelivered) Icons.Default.DoneAll else Icons.Default.Done,
+                                                    contentDescription = when {
+                                                        isRead -> "Read"
+                                                        isDelivered -> "Delivered"
+                                                        else -> "Sent"
+                                                    },
+                                                    modifier = Modifier.size(14.dp),
+                                                    tint = if (isRead) CampusCyan else textColor.copy(alpha = 0.75f)
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (msg.reactions.isNotEmpty()) {
+                                        Surface(
+                                            shape = RoundedCornerShape(50),
+                                            tonalElevation = 2.dp,
+                                            modifier = Modifier.padding(top = 2.dp)
+                                        ) {
+                                            Text(
+                                                text = msg.reactions.values.groupingBy { it }.eachCount().entries.joinToString(" ") { "${it.key} ${it.value}" },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                }
                             }
-                            Text(
-                                text = formatRelativeTime(msg.createdAt),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = textColor.copy(alpha = 0.75f)
-                            )
-                            if (isMine) {
-                                val isRead = peerUid in msg.readBy && me.readReceiptsEnabled
-                                Icon(
-                                    imageVector = if (isRead || peerUid in msg.deliveredTo) Icons.Default.DoneAll else Icons.Default.Done,
-                                    contentDescription = if (isRead) "Read" else "Sent",
-                                    modifier = Modifier.size(14.dp),
-                                    tint = if (isRead) CampusCyan else textColor.copy(alpha = 0.75f)
-                                )
-                            }
-                        }
-                    }
-                    if (msg.reactions.isNotEmpty()) {
-                        Surface(
-                            shape = RoundedCornerShape(50),
-                            tonalElevation = 2.dp,
-                            modifier = Modifier.padding(top = 2.dp)
-                        ) {
-                            Text(
-                                text = msg.reactions.values.groupingBy { it }.eachCount().entries.joinToString(" ") { "${it.key} ${it.value}" },
-                                style = MaterialTheme.typography.labelSmall,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                            )
+                            item { Spacer(modifier = Modifier.height(8.dp)) }
                         }
                     }
                 }
             }
-            item { Spacer(modifier = Modifier.height(8.dp)) }
         }
 
         // Reply or Edit preview
@@ -841,6 +1006,23 @@ private fun ChatThreadPane(
             }
         }
 
+        mediaStatusNote?.let { note ->
+            Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(note, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                    IconButton(onClick = { mediaStatusNote = null }, modifier = Modifier.size(24.dp)) {
+                        Icon(Icons.Default.Close, contentDescription = "Dismiss note", modifier = Modifier.size(14.dp))
+                    }
+                }
+            }
+        }
+
         // Composer
         Surface(tonalElevation = 3.dp, modifier = Modifier.fillMaxWidth()) {
             Row(
@@ -853,7 +1035,7 @@ private fun ChatThreadPane(
                     Icon(Icons.Default.EmojiEmotions, contentDescription = "Toggle emojis")
                 }
                 Box {
-                    IconButton(onClick = { showAttachMenu = true }) {
+                    IconButton(onClick = { showAttachMenu = true }, enabled = !isSending) {
                         Icon(Icons.Default.AttachFile, contentDescription = "Attach image or file")
                     }
                     DropdownMenu(expanded = showAttachMenu, onDismissRequest = { showAttachMenu = false }) {
@@ -890,6 +1072,7 @@ private fun ChatThreadPane(
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 IconButton(
+                    enabled = !isSending,
                     onClick = {
                         val editing = editingMessage
                         if (editing != null) {
@@ -898,10 +1081,19 @@ private fun ChatThreadPane(
                             }
                             editingMessage = null
                             composerText = ""
+                            onSetTyping(conversation, false)
                         } else if (composerText.isNotBlank()) {
-                            onSendMessage(conversation, composerText, MessageType.TEXT, null, null, null, replyTarget)
-                            composerText = ""
-                            replyTarget = null
+                            val draft = composerText
+                            val draftReply = replyTarget
+                            isSending = true
+                            onSendMessage(conversation, draft, MessageType.TEXT, null, null, null, draftReply) { res ->
+                                isSending = false
+                                if (res.isSuccess) {
+                                    if (composerText == draft) composerText = ""
+                                    replyTarget = null
+                                    onSetTyping(conversation, false)
+                                }
+                            }
                         }
                     },
                     modifier = Modifier
@@ -910,11 +1102,19 @@ private fun ChatThreadPane(
                         .background(MaterialTheme.colorScheme.secondary)
                         .testTag("chat_send_button")
                 ) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.Send,
-                        contentDescription = "Send message",
-                        tint = MaterialTheme.colorScheme.onSecondary
-                    )
+                    if (isSending) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onSecondary
+                        )
+                    } else {
+                        Icon(
+                            Icons.AutoMirrored.Filled.Send,
+                            contentDescription = "Send message",
+                            tint = MaterialTheme.colorScheme.onSecondary
+                        )
+                    }
                 }
             }
         }
@@ -960,6 +1160,68 @@ private fun ChatThreadPane(
             },
             confirmButton = {
                 TextButton(onClick = { selectedMessageForActions = null }) { Text("Close") }
+            }
+        )
+    }
+
+    previewImageBase64?.let { encoded ->
+        val fullBmp = rememberBase64ImageBitmap(encoded)
+        Dialog(
+            onDismissRequest = { previewImageBase64 = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.94f))
+                    .clickable { previewImageBase64 = null },
+                contentAlignment = Alignment.Center
+            ) {
+                if (fullBmp != null) {
+                    Image(
+                        bitmap = fullBmp,
+                        contentDescription = "Full photo preview",
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        contentScale = ContentScale.Fit
+                    )
+                }
+                IconButton(
+                    onClick = { previewImageBase64 = null },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(16.dp)
+                ) {
+                    Icon(Icons.Default.Close, contentDescription = "Close preview", tint = Color.White)
+                }
+            }
+        }
+    }
+
+    inspectedDocument?.let { docMsg ->
+        AlertDialog(
+            onDismissRequest = { inspectedDocument = null },
+            title = { Text(docMsg.attachmentName ?: "Shared Document") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Type: ${docMsg.attachmentMime ?: "application/octet-stream"}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = if (!docMsg.mediaBase64.isNullOrBlank()) {
+                            "Inline attachment stored in conversation (${(docMsg.mediaBase64.length * 3) / 4 / 1024} KB)."
+                        } else {
+                            "Metadata shared in chat (original file exceeded inline Firestore limit)."
+                        },
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { inspectedDocument = null }) { Text("Close") }
             }
         )
     }

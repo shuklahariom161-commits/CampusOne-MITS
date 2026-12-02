@@ -88,9 +88,9 @@ fun NotificationsSheet(
     onMarkAllRead: (List<AppNotification>) -> Unit,
     onDismiss: () -> Unit
 ) {
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background
     ) {
         BackHandler(onBack = onDismiss)
         val notifications = (notificationsState as? UiState.Success)?.data.orEmpty()
@@ -243,7 +243,10 @@ fun AdminModerationSheet(
 ) {
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
         BackHandler(onBack = onDismiss)
         var selectedTab by remember { mutableIntStateOf(0) }

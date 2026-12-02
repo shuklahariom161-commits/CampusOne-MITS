@@ -14,11 +14,22 @@ enum class ProfileVisibility { CAMPUS, CONNECTIONS, PRIVATE }
 enum class ConnectionPrivacy { EVERYONE, SAME_BRANCH, NOBODY }
 enum class StatusAudience { CONNECTIONS, BRANCH, CONNECTIONS_AND_BRANCH, CENTRAL }
 enum class AnnouncementKind { PERSONAL, FACULTY_PERSONAL, OFFICIAL_ANNOUNCEMENT }
-enum class StatusMediaType { TEXT, IMAGE, VIDEO_LINK }
+enum class StatusMediaType { TEXT, IMAGE, VIDEO, VIDEO_LINK }
+enum class StatusReactionType(val emoji: String, val label: String) {
+    CLAP("👏", "Clap"),
+    FIRE("🔥", "Fire"),
+    HEART("❤️", "Heart"),
+    GRADUATION("🎓", "Graduation");
+
+    companion object {
+        fun fromRaw(raw: String?): StatusReactionType? =
+            entries.firstOrNull { it.name == raw || it.emoji == raw }
+    }
+}
 enum class MessageType { TEXT, IMAGE, DOCUMENT }
 enum class GroupPrivacy { PUBLIC, PRIVATE }
 enum class GroupJoinPolicy { OPEN, APPROVAL_REQUIRED }
-enum class ConnectionStatus { PENDING, ACCEPTED, REJECTED, CANCELLED }
+enum class ConnectionStatus { PENDING, ACCEPTED, IGNORED, REJECTED, CANCELLED }
 enum class ReportStatus { OPEN, REVIEWED, DISMISSED }
 
 inline fun <reified T : Enum<T>> safeEnumValue(raw: String?, default: T): T {
@@ -29,6 +40,14 @@ inline fun <reified T : Enum<T>> safeEnumValue(raw: String?, default: T): T {
 object CampusCrypto {
     fun enrollmentLookupHash(collegeId: String, enrollmentNumber: String): String {
         val clean = enrollmentNumber.trim().uppercase()
+        if (clean.isBlank()) return ""
+        val input = "${collegeId.trim().lowercase()}:$clean"
+        val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }.take(32)
+    }
+
+    fun emailLookupHash(collegeId: String, email: String): String {
+        val clean = email.trim().lowercase()
         if (clean.isBlank()) return ""
         val input = "${collegeId.trim().lowercase()}:$clean"
         val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
@@ -163,10 +182,12 @@ data class DirectoryProfile(
     val semester: String = "",
     val facultyDesignation: String = "",
     val enrollmentLookupHash: String = "",
+    val emailLookupHash: String = "",
     val verificationStatus: String = VerificationStatus.PENDING.name,
     val bio: String = "",
     val avatarBase64: String? = null,
     val onlineNow: Boolean = false,
+    val lastSeenAt: Timestamp? = null,
     val onlineVisibility: String = OnlineVisibility.EVERYONE.name,
     val readReceiptsEnabled: Boolean = true,
     val profileVisibility: String = ProfileVisibility.CAMPUS.name,
@@ -177,6 +198,13 @@ data class DirectoryProfile(
 ) {
     fun primaryDisplayName(): String = "@$username"
     fun secondaryRealNameOrNull(): String? = if (showRealName && visibleName.isNotBlank()) visibleName else null
+    fun canViewerSeePresence(isConnectedToViewer: Boolean): Boolean = when (onlineVisibility) {
+        OnlineVisibility.EVERYONE.name -> true
+        OnlineVisibility.CONNECTIONS.name -> isConnectedToViewer
+        else -> false
+    }
+    fun isVisibleOnline(isConnectedToViewer: Boolean): Boolean =
+        onlineNow && canViewerSeePresence(isConnectedToViewer)
 }
 
 @Keep
@@ -227,15 +255,26 @@ data class ConnectionRequest(
     val fromUid: String = "",
     val fromUsername: String = "",
     val fromAccountType: String = AccountType.STUDENT.name,
+    val fromDepartment: String = "",
     val fromBranch: String = "",
     val toUid: String = "",
     val toUsername: String = "",
     val toAccountType: String = AccountType.STUDENT.name,
+    val toDepartment: String = "",
     val toBranch: String = "",
     val collegeId: String = "",
     val participantUids: List<String> = emptyList(),
     val status: String = ConnectionStatus.PENDING.name,
     @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class UserConnections(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val connectedUserIds: List<String> = emptyList(),
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
 
@@ -305,11 +344,24 @@ data class CampusStatus(
     val text: String = "",
     val backgroundColorHex: String = "#1D63ED",
     val mediaBase64: String? = null,
+    val mediaUrl: String? = null,
     val viewerCount: Long = 0L,
+    val reactionCount: Long = 0L,
+    val clapCount: Long = 0L,
+    val fireCount: Long = 0L,
+    val heartCount: Long = 0L,
+    val graduationCount: Long = 0L,
     val expiresAt: Timestamp? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
-)
+) {
+    fun countForReaction(type: StatusReactionType): Long = when (type) {
+        StatusReactionType.CLAP -> clapCount
+        StatusReactionType.FIRE -> fireCount
+        StatusReactionType.HEART -> heartCount
+        StatusReactionType.GRADUATION -> graduationCount
+    }
+}
 
 @Keep
 @IgnoreExtraProperties
@@ -317,10 +369,25 @@ data class StatusView(
     @DocumentId val id: String = "",
     val statusId: String = "",
     val authorUid: String = "",
-    val viewerUid: String = "",
+    val viewerId: String = "",
     val viewerUsername: String = "",
-    val reactionEmoji: String? = null,
+    val viewerAccountType: String = AccountType.STUDENT.name,
+    val viewerDepartment: String = "",
+    val viewerBranch: String = "",
     @ServerTimestamp val viewedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class StatusReaction(
+    @DocumentId val id: String = "",
+    val statusId: String = "",
+    val authorUid: String = "",
+    val userId: String = "",
+    val username: String = "",
+    val reactionType: String = StatusReactionType.HEART.name,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
 )
 
 @Keep

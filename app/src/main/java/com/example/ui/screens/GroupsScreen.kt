@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -71,6 +70,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -83,6 +83,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.CampusGroup
+import com.example.ui.components.rememberBase64ImageBitmap
+import kotlinx.coroutines.launch
 import com.example.data.DirectoryProfile
 import com.example.data.GroupJoinPolicy
 import com.example.data.GroupMessage
@@ -425,6 +427,7 @@ private fun GroupChatPane(
     onToggleReaction: (String, GroupMessage, String) -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var composerText by remember { mutableStateOf("") }
     var replyTarget by remember { mutableStateOf<GroupMessage?>(null) }
     var showManageMembers by remember { mutableStateOf(false) }
@@ -440,11 +443,13 @@ private fun GroupChatPane(
         contract = ActivityResultContracts.PickVisualMedia(),
         onResult = { uri ->
             if (uri != null) {
-                val base64 = MediaUtils.uriToCompressedBase64(context, uri)
-                if (base64 != null) {
-                    onSendMessage(group, composerText, MessageType.IMAGE, "image.jpg", base64, replyTarget)
-                    composerText = ""
-                    replyTarget = null
+                scope.launch {
+                    val base64 = MediaUtils.uriToCompressedBase64Async(context, uri)
+                    if (base64 != null) {
+                        onSendMessage(group, composerText, MessageType.IMAGE, "image.jpg", base64, replyTarget)
+                        composerText = ""
+                        replyTarget = null
+                    }
                 }
             }
         }
@@ -454,18 +459,18 @@ private fun GroupChatPane(
         contract = ActivityResultContracts.OpenDocument(),
         onResult = { uri ->
             if (uri != null) {
-                val info = MediaUtils.readDocumentMetadata(context, uri)
-                onSendMessage(group, composerText.ifBlank { "Shared file: ${info.name}" }, MessageType.DOCUMENT, info.name, info.base64Content, replyTarget)
-                composerText = ""
-                replyTarget = null
+                scope.launch {
+                    val info = MediaUtils.readDocumentMetadataAsync(context, uri)
+                    onSendMessage(group, composerText.ifBlank { "Shared file: ${info.name}" }, MessageType.DOCUMENT, info.name, info.base64Content, replyTarget)
+                    composerText = ""
+                    replyTarget = null
+                }
             }
         }
     )
 
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .imePadding()
+        modifier = Modifier.fillMaxSize()
     ) {
         Surface(tonalElevation = 2.dp, modifier = Modifier.fillMaxWidth()) {
             Row(
@@ -493,15 +498,27 @@ private fun GroupChatPane(
             }
         }
 
-        LazyColumn(
-            state = listState,
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            item { Spacer(modifier = Modifier.height(6.dp)) }
+        when (messagesState) {
+            is UiState.Loading -> com.example.ui.components.LoadingSkeletonList(
+                modifier = Modifier.weight(1f)
+            )
+            is UiState.Error -> Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentAlignment = Alignment.Center
+            ) {
+                com.example.ui.components.ErrorStateCard(message = messagesState.message)
+            }
+            is UiState.Success -> LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                item { Spacer(modifier = Modifier.height(6.dp)) }
             items(messages, key = { it.id }) { msg ->
                 val isMine = msg.senderUid == me.userId
                 val bubbleColor = if (isMine) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant
@@ -540,7 +557,7 @@ private fun GroupChatPane(
                             }
                         }
                         if (msg.messageType == MessageType.IMAGE.name && !msg.mediaBase64.isNullOrBlank()) {
-                            val bmp = remember(msg.mediaBase64) { MediaUtils.decodeBase64ToImageBitmap(msg.mediaBase64) }
+                            val bmp = rememberBase64ImageBitmap(msg.mediaBase64)
                             if (bmp != null) {
                                 Image(
                                     bitmap = bmp,
@@ -594,6 +611,7 @@ private fun GroupChatPane(
                 }
             }
             item { Spacer(modifier = Modifier.height(8.dp)) }
+            }
         }
 
         replyTarget?.let { reply ->

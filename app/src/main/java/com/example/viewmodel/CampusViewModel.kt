@@ -30,8 +30,11 @@ import com.example.data.ProfileVisibility
 import com.example.data.ReportStatus
 import com.example.data.StatusAudience
 import com.example.data.StatusMediaType
+import com.example.data.StatusReaction
+import com.example.data.StatusReactionType
 import com.example.data.StatusView
 import com.example.data.UserAccount
+import com.example.data.UserConnections
 import com.example.data.VerificationStatus
 import com.example.data.AuditLog
 import com.google.firebase.Firebase
@@ -116,6 +119,10 @@ class CampusViewModel(
         campusRepo.observeConnectionsAndRequests(currentUserId)
             .toUiStateFlow(UiState.Success(emptyList()))
 
+    val userConnectionsState: StateFlow<UiState<UserConnections?>> =
+        campusRepo.observeUserConnections(currentUserId)
+            .toUiStateFlow(UiState.Success(null))
+
     val blockedUsersState: StateFlow<UiState<List<BlockedUser>>> =
         campusRepo.observeBlockedUsers(currentUserId)
             .toUiStateFlow(UiState.Success(emptyList()))
@@ -148,11 +155,25 @@ class CampusViewModel(
             }
             .toUiStateFlow(UiState.Success(emptyList()))
 
+    val ownerStatusViewsState: StateFlow<UiState<List<StatusView>>> =
+        feedRepo.observeOwnerStatusViews(currentUserId)
+            .toUiStateFlow(UiState.Success(emptyList()))
+
+    val ownerStatusReactionsState: StateFlow<UiState<List<StatusReaction>>> =
+        feedRepo.observeOwnerStatusReactions(currentUserId)
+            .toUiStateFlow(UiState.Success(emptyList()))
+
+    val myStatusReactionsState: StateFlow<UiState<Map<String, StatusReaction>>> =
+        feedRepo.observeMyStatusReactions(currentUserId)
+            .toUiStateFlow(UiState.Success(emptyMap()))
+
     val activeStatusViewsState: StateFlow<UiState<List<StatusView>>> =
         _activeStatusId
             .flatMapLatest { statusId ->
                 if (statusId.isNullOrBlank()) flowOf(emptyList())
-                else feedRepo.observeStatusViews(currentUserId, statusId)
+                else ownerStatusViewsState.map { state ->
+                    (state as? UiState.Success)?.data.orEmpty().filter { it.statusId == statusId }
+                }
             }
             .toUiStateFlow(UiState.Success(emptyList()))
 
@@ -206,8 +227,42 @@ class CampusViewModel(
             }
             .toUiStateFlow(UiState.Success(emptyList()))
 
+    private val lastDeliveredCheckSeconds = mutableMapOf<String, Long>()
+
+    init {
+        viewModelScope.launch {
+            myAccountState.collect { state ->
+                val acc = (state as? UiState.Success)?.data
+                if (acc != null) {
+                    campusRepo.ensureConnectionsAndProfileHashes(acc)
+                }
+            }
+        }
+        viewModelScope.launch {
+            conversationsState.collect { state ->
+                val list = (state as? UiState.Success)?.data.orEmpty()
+                list.forEach { conv ->
+                    val unread = conv.unreadFor(currentUserId)
+                    val stamp = (conv.lastMessageAt ?: conv.updatedAt)?.seconds ?: 0L
+                    if (unread > 0 && lastDeliveredCheckSeconds[conv.id] != stamp) {
+                        lastDeliveredCheckSeconds[conv.id] = stamp
+                        feedRepo.markConversationDelivered(conv.id)
+                    }
+                }
+            }
+        }
+    }
+
     fun toggleDarkTheme(isCurrentlyDark: Boolean) {
         _darkThemeOverride.value = !isCurrentlyDark
+    }
+
+    fun setPresence(online: Boolean) {
+        val acc = (myAccountState.value as? UiState.Success)?.data ?: return
+        val visibility = com.example.data.safeEnumValue(acc.onlineVisibility, OnlineVisibility.EVERYONE)
+        viewModelScope.launch {
+            campusRepo.updatePresence(online, visibility)
+        }
     }
 
     fun selectConversation(conversationId: String?) {
@@ -305,32 +360,53 @@ class CampusViewModel(
         }
     }
 
+    private val inFlightConnectionOps = mutableSetOf<String>()
+
     fun sendConnectionRequest(target: DirectoryProfile) {
         val acc = (myAccountState.value as? UiState.Success)?.data ?: return
+        val opKey = "send:${target.userId}"
+        if (!inFlightConnectionOps.add(opKey)) return
         viewModelScope.launch {
-            emitResultToast(
-                campusRepo.sendConnectionRequest(acc, target),
-                "Request sent to @${target.username}"
-            )
+            try {
+                emitResultToast(
+                    campusRepo.sendConnectionRequest(acc, target),
+                    "Request sent to @${target.username}"
+                )
+            } finally {
+                inFlightConnectionOps.remove(opKey)
+            }
         }
     }
 
     fun respondConnectionRequest(request: ConnectionRequest, status: ConnectionStatus) {
         val acc = (myAccountState.value as? UiState.Success)?.data ?: return
+        val opKey = "respond:${request.id}"
+        if (!inFlightConnectionOps.add(opKey)) return
         viewModelScope.launch {
-            val msg = when (status) {
-                ConnectionStatus.ACCEPTED -> "Connected with @${request.fromUsername}"
-                ConnectionStatus.REJECTED -> "Request declined"
-                ConnectionStatus.CANCELLED -> "Request cancelled"
-                ConnectionStatus.PENDING -> null
+            try {
+                val msg = when (status) {
+                    ConnectionStatus.ACCEPTED -> "Connected with @${request.fromUsername}"
+                    ConnectionStatus.IGNORED -> "Request ignored"
+                    ConnectionStatus.REJECTED -> "Request declined"
+                    ConnectionStatus.CANCELLED -> "Request cancelled"
+                    ConnectionStatus.PENDING -> null
+                }
+                emitResultToast(campusRepo.respondToConnectionRequest(request, status, acc), msg)
+            } finally {
+                inFlightConnectionOps.remove(opKey)
             }
-            emitResultToast(campusRepo.respondToConnectionRequest(request, status, acc), msg)
         }
     }
 
     fun removeConnection(requestId: String) {
+        val opKey = "remove:$requestId"
+        if (!inFlightConnectionOps.add(opKey)) return
         viewModelScope.launch {
-            emitResultToast(campusRepo.removeConnection(requestId), "Connection removed")
+            try {
+                emitResultToast(campusRepo.removeConnection(requestId), "Connection removed")
+            } finally {
+                inFlightConnectionOps.remove(opKey)
+            }
         }
     }
 
@@ -367,19 +443,21 @@ class CampusViewModel(
         attachmentName: String? = null,
         attachmentMime: String? = null,
         mediaBase64: String? = null,
-        replyTo: ChatMessage? = null
+        replyTo: ChatMessage? = null,
+        onResult: (Result<Unit>) -> Unit = {}
     ) {
         val acc = (myAccountState.value as? UiState.Success)?.data ?: return
         viewModelScope.launch {
-            emitResultToast(
-                feedRepo.sendMessage(conversation, acc, text, messageType, attachmentName, attachmentMime, mediaBase64, replyTo)
-            )
+            val res = feedRepo.sendMessage(conversation, acc, text, messageType, attachmentName, attachmentMime, mediaBase64, replyTo)
+            emitResultToast(res)
+            onResult(res)
         }
     }
 
     fun markConversationRead(conversation: Conversation, messages: List<ChatMessage>) {
+        val acc = (myAccountState.value as? UiState.Success)?.data ?: return
         viewModelScope.launch {
-            feedRepo.markConversationRead(conversation, messages)
+            feedRepo.markConversationRead(conversation, messages, acc.readReceiptsEnabled)
         }
     }
 
@@ -423,27 +501,53 @@ class CampusViewModel(
         }
     }
 
+    private val inFlightStatusOps = mutableSetOf<String>()
+
     fun postStatus(
         text: String,
         audience: StatusAudience,
         announcementKind: AnnouncementKind,
         mediaType: StatusMediaType,
         backgroundColorHex: String,
-        mediaBase64: String?
+        mediaBase64: String? = null,
+        mediaUrl: String? = null
     ) {
         val acc = (myAccountState.value as? UiState.Success)?.data ?: return
         viewModelScope.launch {
             emitResultToast(
-                feedRepo.postStatus(acc, text, audience, announcementKind, mediaType, backgroundColorHex, mediaBase64),
+                feedRepo.postStatus(acc, text, audience, announcementKind, mediaType, backgroundColorHex, mediaBase64, mediaUrl),
                 "Status posted (visible 24h)"
             )
         }
     }
 
-    fun recordStatusView(status: CampusStatus, reactionEmoji: String? = null) {
+    fun recordStatusView(status: CampusStatus) {
         val acc = (myAccountState.value as? UiState.Success)?.data ?: return
+        if (status.authorUid == acc.userId) return
+        val opKey = "view:${status.id}"
+        if (!inFlightStatusOps.add(opKey)) return
         viewModelScope.launch {
-            feedRepo.recordStatusView(status, acc, reactionEmoji)
+            try {
+                feedRepo.recordStatusView(status, acc)
+            } finally {
+                inFlightStatusOps.remove(opKey)
+            }
+        }
+    }
+
+    fun toggleStatusReaction(status: CampusStatus, reactionType: StatusReactionType) {
+        val acc = (myAccountState.value as? UiState.Success)?.data ?: return
+        val opKey = "react:${status.id}"
+        if (!inFlightStatusOps.add(opKey)) return
+        viewModelScope.launch {
+            try {
+                val res = feedRepo.toggleStatusReaction(status, acc, reactionType)
+                if (res.isFailure) {
+                    emitResultToast(res)
+                }
+            } finally {
+                inFlightStatusOps.remove(opKey)
+            }
         }
     }
 

@@ -22,7 +22,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
-import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DeleteForever
@@ -44,7 +43,6 @@ import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -63,11 +61,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -84,10 +81,10 @@ import com.example.data.StatusAudience
 import com.example.data.UserAccount
 import com.example.data.safeEnumValue
 import com.example.ui.components.CampusAvatar
-import com.example.ui.components.CampusBrandGradient
 import com.example.ui.components.RoleAndVerificationBadge
 import com.example.ui.components.formatDateTime
 import com.example.viewmodel.UiState
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -96,11 +93,9 @@ fun YouProfileScreen(
     blockedUsers: List<BlockedUser>,
     devicesState: UiState<List<LinkedDevice>>,
     unreadNotificationCount: Int,
-    isAdmin: Boolean,
     darkThemeOverride: Boolean?,
     onToggleTheme: (isCurrentlyDark: Boolean) -> Unit,
     onOpenNotifications: () -> Unit,
-    onOpenAdminPanel: () -> Unit,
     onUpdateProfile: (username: String, bio: String, showRealName: Boolean, avatarBase64: String?) -> Unit,
     onSavePreferences: (
         onlineVisibility: OnlineVisibility,
@@ -265,44 +260,6 @@ fun YouProfileScreen(
                             Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
                             Text("Edit Profile & Photo")
-                        }
-                    }
-                }
-
-                if (isAdmin) {
-                    Card(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable(onClick = onOpenAdminPanel)
-                            .testTag("open_admin_panel_card"),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(16.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(MaterialTheme.shapes.small)
-                                    .background(CampusBrandGradient),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    Icons.Default.AdminPanelSettings,
-                                    contentDescription = null,
-                                    tint = Color.White
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Admin & Campus Moderation", style = MaterialTheme.typography.titleSmall)
-                                Text(
-                                    "Verify accounts, review safety reports, approve colleges, inspect audit logs",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer
-                                )
-                            }
                         }
                     }
                 }
@@ -538,6 +495,7 @@ private fun EditProfileDialog(
     onSave: (username: String, bio: String, showRealName: Boolean, avatarBase64: String?) -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var username by remember { mutableStateOf(me.username) }
     var bio by remember { mutableStateOf(me.bio) }
     var showRealName by remember { mutableStateOf(me.showRealName) }
@@ -547,8 +505,10 @@ private fun EditProfileDialog(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            MediaUtils.uriToCompressedBase64(context, uri)?.let { encoded ->
-                avatarBase64 = encoded
+            scope.launch {
+                MediaUtils.uriToCompressedBase64Async(context, uri)?.let { encoded ->
+                    avatarBase64 = encoded
+                }
             }
         }
     }

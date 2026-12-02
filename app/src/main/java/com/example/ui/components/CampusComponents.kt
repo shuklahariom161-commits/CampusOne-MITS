@@ -37,6 +37,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -44,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -94,6 +96,17 @@ fun CampusLogoMark(modifier: Modifier = Modifier, size: Dp = 40.dp) {
 }
 
 @Composable
+fun rememberBase64ImageBitmap(base64: String?): ImageBitmap? {
+    val cached = remember(base64) { MediaUtils.getCachedImageBitmap(base64) }
+    val bitmap by produceState(initialValue = cached, key1 = base64) {
+        value = if (base64.isNullOrBlank()) null else {
+            cached ?: MediaUtils.decodeBase64ToImageBitmapAsync(base64)
+        }
+    }
+    return bitmap
+}
+
+@Composable
 fun CampusAvatar(
     username: String,
     avatarBase64: String? = null,
@@ -103,7 +116,7 @@ fun CampusAvatar(
     isFaculty: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    val bitmap = remember(avatarBase64) { MediaUtils.decodeBase64ToImageBitmap(avatarBase64) }
+    val bitmap = rememberBase64ImageBitmap(avatarBase64)
     val initials = remember(username) {
         username.trim().removePrefix("@").take(2).uppercase().ifBlank { "C1" }
     }
@@ -421,6 +434,33 @@ fun formatRelativeTime(ts: Timestamp?): String {
         mins < 60 -> "${mins}m"
         mins < 1440 -> SimpleDateFormat("h:mm a", Locale.getDefault()).format(ts.toDate())
         else -> SimpleDateFormat("MMM d", Locale.getDefault()).format(ts.toDate())
+    }
+}
+
+fun formatStatusTimeAgo(ts: Timestamp?): String {
+    if (ts == null) return "Just now"
+    val diffMs = (System.currentTimeMillis() - ts.toDate().time).coerceAtLeast(0L)
+    val mins = diffMs / 60_000L
+    val hours = mins / 60L
+    return when {
+        mins < 1 -> "Just now"
+        mins < 60 -> "${mins}m ago"
+        hours < 24 -> "${hours}h ago"
+        else -> SimpleDateFormat("MMM d, h:mm a", Locale.getDefault()).format(ts.toDate())
+    }
+}
+
+fun formatRemainingExpiry(expiresAt: Timestamp?, nowMs: Long = System.currentTimeMillis()): String {
+    if (expiresAt == null) return "24h left"
+    val remainingMs = expiresAt.toDate().time - nowMs
+    if (remainingMs <= 0L) return "Expired"
+    val totalMins = remainingMs / 60_000L
+    val hours = totalMins / 60L
+    val mins = totalMins % 60L
+    return when {
+        hours > 0 -> "${hours}h ${mins}m left"
+        mins > 0 -> "${mins}m left"
+        else -> "<1m left"
     }
 }
 

@@ -38,6 +38,68 @@ service cloud.firestore {
       );
     }
 
+    function deterministicPairId(prefix, uidA, uidB) {
+      return uidA <= uidB ? prefix + '_' + uidA + '_' + uidB : prefix + '_' + uidB + '_' + uidA;
+    }
+
+    function isBlockedEitherWay(uidA, uidB) {
+      return exists(/databases/$(database)/documents/users/$(uidA)/blocked_users/$(uidB)) ||
+             exists(/databases/$(database)/documents/users/$(uidB)/blocked_users/$(uidA));
+    }
+
+    function hasDirectoryProfile(uid) {
+      return exists(/databases/$(database)/documents/directory_profiles/$(uid));
+    }
+
+    function directoryData(uid) {
+      return get(/databases/$(database)/documents/directory_profiles/$(uid)).data;
+    }
+
+    function canConnectUsers(senderUid, receiverUid, collegeId) {
+      return hasDirectoryProfile(senderUid) &&
+             hasDirectoryProfile(receiverUid) &&
+             directoryData(senderUid).collegeId == collegeId &&
+             directoryData(receiverUid).collegeId == collegeId &&
+             directoryData(senderUid).accountSuspended == false &&
+             directoryData(receiverUid).accountSuspended == false &&
+             directoryData(receiverUid).connectionPrivacy != 'NOBODY' &&
+             (directoryData(receiverUid).connectionPrivacy != 'SAME_BRANCH' ||
+              (('branch' in directoryData(receiverUid)) &&
+               ('branch' in directoryData(senderUid)) &&
+               directoryData(receiverUid).branch == directoryData(senderUid).branch)) &&
+             !isBlockedEitherWay(senderUid, receiverUid);
+    }
+
+    function areConnected(uidA, uidB) {
+      let reqPath = /databases/$(database)/documents/connection_requests/$(deterministicPairId('conn', uidA, uidB));
+      let connAPath = /databases/$(database)/documents/connections/$(uidA);
+      let connBPath = /databases/$(database)/documents/connections/$(uidB);
+      return (exists(reqPath) && get(reqPath).data.status == 'ACCEPTED') ||
+             (exists(connAPath) && exists(connBPath) &&
+              uidB in get(connAPath).data.connectedUserIds &&
+              uidA in get(connBPath).data.connectedUserIds);
+    }
+
+    function isConversationParticipant(conversationId) {
+      let convPath = /databases/$(database)/documents/conversations/$(conversationId);
+      return exists(convPath) && request.auth.uid in get(convPath).data.participantUids;
+    }
+
+    function isAcceptedInTransaction(uidA, uidB) {
+      let reqId = deterministicPairId('conn', uidA, uidB);
+      let reqPath = /databases/$(database)/documents/connection_requests/$(reqId);
+      return exists(reqPath) && (
+        (get(reqPath).data.status == 'PENDING' &&
+         get(reqPath).data.toUid == request.auth.uid &&
+         existsAfter(reqPath) &&
+         getAfter(reqPath).data.status == 'ACCEPTED') ||
+        (get(reqPath).data.status == 'ACCEPTED' &&
+         uidA in get(reqPath).data.participantUids &&
+         uidB in get(reqPath).data.participantUids &&
+         !isBlockedEitherWay(uidA, uidB))
+      );
+    }
+
     // --- VALIDATION HELPERS ---
     function isValidCollege(data) {
       return data.name is string && data.name.size() >= 2 && data.name.size() <= 120 &&
@@ -102,10 +164,12 @@ service cloud.firestore {
              (!('semester' in data) || (data.semester is string && data.semester.size() <= 30)) &&
              (!('facultyDesignation' in data) || (data.facultyDesignation is string && data.facultyDesignation.size() <= 60)) &&
              (!('enrollmentLookupHash' in data) || (data.enrollmentLookupHash is string && data.enrollmentLookupHash.size() <= 80)) &&
+             (!('emailLookupHash' in data) || (data.emailLookupHash is string && data.emailLookupHash.size() <= 80)) &&
              data.verificationStatus in ['PENDING', 'VERIFIED', 'ADMIN_VERIFIED', 'REJECTED'] &&
              (!('bio' in data) || (data.bio is string && data.bio.size() <= 200)) &&
              (!('avatarBase64' in data) || data.avatarBase64 == null || (data.avatarBase64 is string && data.avatarBase64.size() <= 250000)) &&
              data.onlineNow is bool &&
+             (!('lastSeenAt' in data) || data.lastSeenAt == null || (data.lastSeenAt is timestamp && data.lastSeenAt <= request.time)) &&
              data.onlineVisibility in ['EVERYONE', 'CONNECTIONS', 'NOBODY'] &&
              data.readReceiptsEnabled is bool &&
              data.profileVisibility in ['CAMPUS', 'CONNECTIONS', 'PRIVATE'] &&
@@ -151,16 +215,57 @@ service cloud.firestore {
       return data.fromUid is string && data.fromUid.size() >= 1 && data.fromUid.size() <= 128 &&
              data.fromUsername is string && data.fromUsername.size() >= 1 && data.fromUsername.size() <= 40 &&
              (!('fromAccountType' in data) || (data.fromAccountType is string && data.fromAccountType.size() <= 20)) &&
+             (!('fromDepartment' in data) || (data.fromDepartment is string && data.fromDepartment.size() <= 80)) &&
              (!('fromBranch' in data) || (data.fromBranch is string && data.fromBranch.size() <= 80)) &&
              data.toUid is string && data.toUid.size() >= 1 && data.toUid.size() <= 128 &&
              data.toUsername is string && data.toUsername.size() >= 1 && data.toUsername.size() <= 40 &&
              (!('toAccountType' in data) || (data.toAccountType is string && data.toAccountType.size() <= 20)) &&
+             (!('toDepartment' in data) || (data.toDepartment is string && data.toDepartment.size() <= 80)) &&
              (!('toBranch' in data) || (data.toBranch is string && data.toBranch.size() <= 80)) &&
              data.collegeId is string && data.collegeId.size() >= 2 && data.collegeId.size() <= 64 &&
              data.participantUids is list && data.participantUids.size() == 2 &&
-             data.status in ['PENDING', 'ACCEPTED', 'REJECTED', 'CANCELLED'] &&
+             data.participantUids[0] is string && data.participantUids[1] is string &&
+             data.fromUid in data.participantUids &&
+             data.toUid in data.participantUids &&
+             data.fromUid != data.toUid &&
+             data.status in ['PENDING', 'ACCEPTED', 'IGNORED', 'REJECTED', 'CANCELLED'] &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidUserConnections(data, userId) {
+      return data.userId == userId &&
+             data.connectedUserIds is list &&
+             data.connectedUserIds.size() <= 1000 &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isOwnerConnectionUpdate(userId) {
+      let added = incoming().connectedUserIds.removeAll(existing().connectedUserIds);
+      return isOwner(userId) && (
+        (incoming().connectedUserIds.hasAll(existing().connectedUserIds) &&
+         incoming().connectedUserIds.size() == existing().connectedUserIds.size() + 1 &&
+         added.size() == 1 &&
+         added[0] is string &&
+         isAcceptedInTransaction(userId, added[0])) ||
+        (existing().connectedUserIds.hasAll(incoming().connectedUserIds) &&
+         incoming().connectedUserIds.size() <= existing().connectedUserIds.size())
+      );
+    }
+
+    function isPeerConnectionUpdate(userId) {
+      let added = incoming().connectedUserIds.removeAll(existing().connectedUserIds);
+      let reqPath = /databases/$(database)/documents/connection_requests/$(deterministicPairId('conn', userId, request.auth.uid));
+      return userId != request.auth.uid && (
+        (incoming().connectedUserIds.hasAll(existing().connectedUserIds) &&
+         incoming().connectedUserIds.size() == existing().connectedUserIds.size() + 1 &&
+         added == [request.auth.uid] &&
+         isAcceptedInTransaction(userId, request.auth.uid)) ||
+        (request.auth.uid in existing().connectedUserIds &&
+         incoming().connectedUserIds == existing().connectedUserIds.removeAll([request.auth.uid]) &&
+         !existsAfter(reqPath))
+      );
     }
 
     function isValidConversation(data) {
@@ -212,11 +317,17 @@ service cloud.firestore {
              (!('branch' in data) || (data.branch is string && data.branch.size() <= 80)) &&
              data.audience in ['CONNECTIONS', 'BRANCH', 'CONNECTIONS_AND_BRANCH', 'CENTRAL'] &&
              data.announcementKind in ['PERSONAL', 'FACULTY_PERSONAL', 'OFFICIAL_ANNOUNCEMENT'] &&
-             data.mediaType in ['TEXT', 'IMAGE', 'VIDEO_LINK'] &&
+             data.mediaType in ['TEXT', 'IMAGE', 'VIDEO', 'VIDEO_LINK'] &&
              data.text is string && data.text.size() <= 1000 &&
              (!('backgroundColorHex' in data) || (data.backgroundColorHex is string && data.backgroundColorHex.size() <= 16)) &&
-             (!('mediaBase64' in data) || data.mediaBase64 == null || (data.mediaBase64 is string && data.mediaBase64.size() <= 350000)) &&
+             (!('mediaBase64' in data) || data.mediaBase64 == null || (data.mediaBase64 is string && data.mediaBase64.size() <= 460000)) &&
+             (!('mediaUrl' in data) || data.mediaUrl == null || (data.mediaUrl is string && data.mediaUrl.size() <= 1000)) &&
              data.viewerCount is int && data.viewerCount >= 0 &&
+             data.reactionCount is int && data.reactionCount >= 0 &&
+             data.clapCount is int && data.clapCount >= 0 &&
+             data.fireCount is int && data.fireCount >= 0 &&
+             data.heartCount is int && data.heartCount >= 0 &&
+             data.graduationCount is int && data.graduationCount >= 0 &&
              data.expiresAt is timestamp &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
@@ -225,10 +336,68 @@ service cloud.firestore {
     function isValidStatusView(data) {
       return data.statusId is string && data.statusId.size() >= 1 && data.statusId.size() <= 128 &&
              data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128 &&
-             data.viewerUid is string && data.viewerUid.size() >= 1 && data.viewerUid.size() <= 128 &&
+             data.viewerId is string && data.viewerId.size() >= 1 && data.viewerId.size() <= 128 &&
              data.viewerUsername is string && data.viewerUsername.size() >= 1 && data.viewerUsername.size() <= 40 &&
-             (!('reactionEmoji' in data) || data.reactionEmoji == null || (data.reactionEmoji is string && data.reactionEmoji.size() <= 16)) &&
+             (!('viewerAccountType' in data) || data.viewerAccountType in ['STUDENT', 'FACULTY']) &&
+             (!('viewerDepartment' in data) || (data.viewerDepartment is string && data.viewerDepartment.size() <= 80)) &&
+             (!('viewerBranch' in data) || (data.viewerBranch is string && data.viewerBranch.size() <= 80)) &&
              data.viewedAt is timestamp && data.viewedAt <= request.time;
+    }
+
+    function isValidStatusReaction(data) {
+      return data.statusId is string && data.statusId.size() >= 1 && data.statusId.size() <= 128 &&
+             data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128 &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.username is string && data.username.size() >= 1 && data.username.size() <= 40 &&
+             data.reactionType in ['CLAP', 'FIRE', 'HEART', 'GRADUATION'] &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function canViewStatusWithDir(statusData, viewerUid, dir) {
+      let reqPath = /databases/$(database)/documents/connection_requests/$(deterministicPairId('conn', viewerUid, statusData.authorUid));
+      let sameBranch = ('branch' in dir) && ('branch' in statusData) && dir.branch == statusData.branch;
+      return dir.collegeId == statusData.collegeId &&
+             dir.accountSuspended == false &&
+             !isBlockedEitherWay(viewerUid, statusData.authorUid) && (
+               statusData.audience == 'CENTRAL' ||
+               (statusData.audience == 'BRANCH' && dir.accountType == 'STUDENT' && sameBranch) ||
+               (statusData.audience == 'CONNECTIONS' && exists(reqPath) && get(reqPath).data.status == 'ACCEPTED') ||
+               (statusData.audience == 'CONNECTIONS_AND_BRANCH' &&
+                (sameBranch || (exists(reqPath) && get(reqPath).data.status == 'ACCEPTED')))
+             );
+    }
+
+    function canViewStatusData(statusData, viewerUid) {
+      return statusData.collegeId is string &&
+             statusData.expiresAt > request.time &&
+             hasDirectoryProfile(viewerUid) &&
+             canViewStatusWithDir(statusData, viewerUid, directoryData(viewerUid));
+    }
+
+    function isValidStatusViewIncrement(statusId, uid) {
+      let viewPath = /databases/$(database)/documents/status_views/$(statusId + '_' + uid);
+      return incoming().viewerCount == existing().viewerCount + 1 &&
+             !exists(viewPath) &&
+             existsAfter(viewPath);
+    }
+
+    function reactionCountsBalanced(d) {
+      return d.clapCount >= 0 && d.fireCount >= 0 && d.heartCount >= 0 && d.graduationCount >= 0 &&
+             d.clapCount + d.fireCount + d.heartCount + d.graduationCount == d.reactionCount;
+    }
+
+    function isValidStatusReactionCountUpdate(statusId, uid) {
+      let reactPath = /databases/$(database)/documents/status_reactions/$(statusId + '_' + uid);
+      let hadBefore = exists(reactPath);
+      let hasAfter = existsAfter(reactPath);
+      return reactionCountsBalanced(incoming()) &&
+             (hadBefore || hasAfter) &&
+             incoming().reactionCount == existing().reactionCount + (hasAfter ? 1 : 0) - (hadBefore ? 1 : 0) &&
+             incoming().clapCount >= existing().clapCount - 1 && incoming().clapCount <= existing().clapCount + 1 &&
+             incoming().fireCount >= existing().fireCount - 1 && incoming().fireCount <= existing().fireCount + 1 &&
+             incoming().heartCount >= existing().heartCount - 1 && incoming().heartCount <= existing().heartCount + 1 &&
+             incoming().graduationCount >= existing().graduationCount - 1 && incoming().graduationCount <= existing().graduationCount + 1;
     }
 
     function isValidCampusGroup(data) {
@@ -398,8 +567,8 @@ service cloud.firestore {
                            incoming().diff(existing()).affectedKeys().hasOnly([
                              'username', 'usernameLower', 'visibleName', 'showRealName',
                              'collegeId', 'collegeName', 'branch', 'department', 'semester',
-                             'facultyDesignation', 'enrollmentLookupHash', 'verificationStatus',
-                             'bio', 'avatarBase64', 'onlineNow', 'onlineVisibility',
+                             'facultyDesignation', 'enrollmentLookupHash', 'emailLookupHash',
+                             'verificationStatus', 'bio', 'avatarBase64', 'onlineNow', 'lastSeenAt', 'onlineVisibility',
                              'readReceiptsEnabled', 'profileVisibility', 'connectionPrivacy', 'updatedAt'
                            ])
                          )
@@ -408,99 +577,227 @@ service cloud.firestore {
     }
 
     match /connection_requests/{requestId} {
-      allow get: if isValidId(requestId) && isSignedIn() && request.auth.uid in existing().participantUids;
+      allow get: if isValidId(requestId) && isSignedIn() && (resource == null || request.auth.uid in existing().participantUids);
       allow list: if isSignedIn() && request.auth.uid in resource.data.participantUids;
       allow create: if isValidId(requestId) && isSignedIn() &&
                        isValidConnectionRequest(incoming()) &&
                        incoming().fromUid == request.auth.uid &&
                        incoming().toUid != request.auth.uid &&
-                       request.auth.uid in incoming().participantUids &&
-                       incoming().status == 'PENDING';
+                       requestId == deterministicPairId('conn', incoming().fromUid, incoming().toUid) &&
+                       incoming().status == 'PENDING' &&
+                       canConnectUsers(incoming().fromUid, incoming().toUid, incoming().collegeId);
       allow update: if isValidId(requestId) && isSignedIn() &&
                        request.auth.uid in existing().participantUids &&
                        isValidConnectionRequest(incoming()) &&
                        incoming().participantUids == existing().participantUids &&
+                       incoming().collegeId == existing().collegeId &&
                        incoming().createdAt == existing().createdAt && (
                          (existing().status == 'PENDING' && existing().toUid == request.auth.uid &&
-                          incoming().status in ['ACCEPTED', 'REJECTED'] &&
+                          incoming().status in ['ACCEPTED', 'IGNORED', 'REJECTED'] &&
+                          (incoming().status != 'ACCEPTED' || !isBlockedEitherWay(existing().fromUid, existing().toUid)) &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
                          (existing().status == 'PENDING' && existing().fromUid == request.auth.uid &&
                           incoming().status == 'CANCELLED' &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
-                         (existing().status in ['REJECTED', 'CANCELLED'] && incoming().fromUid == request.auth.uid &&
+                         (existing().status in ['IGNORED', 'REJECTED', 'CANCELLED'] && incoming().fromUid == request.auth.uid &&
+                          incoming().toUid in existing().participantUids &&
                           incoming().status == 'PENDING' &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['fromUid', 'fromUsername', 'fromAccountType', 'fromBranch', 'toUid', 'toUsername', 'toAccountType', 'toBranch', 'status', 'updatedAt']))
+                          canConnectUsers(incoming().fromUid, incoming().toUid, existing().collegeId) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'fromUid', 'fromUsername', 'fromAccountType', 'fromDepartment', 'fromBranch',
+                            'toUid', 'toUsername', 'toAccountType', 'toDepartment', 'toBranch',
+                            'status', 'updatedAt'
+                          ]))
                        );
       allow delete: if isValidId(requestId) && isSignedIn() && request.auth.uid in existing().participantUids;
     }
 
+    match /connections/{userId} {
+      allow get: if isValidId(userId) && isSignedIn() && (
+                    isOwner(userId) ||
+                    (resource != null && request.auth.uid in resource.data.connectedUserIds) ||
+                    exists(/databases/$(database)/documents/connection_requests/$(deterministicPairId('conn', userId, request.auth.uid)))
+                  );
+      allow list: if false;
+      allow create: if isValidId(userId) && isSignedIn() &&
+                       isValidUserConnections(incoming(), userId) && (
+                         (isOwner(userId) && incoming().connectedUserIds.size() == 0) ||
+                         (isOwner(userId) &&
+                          incoming().connectedUserIds.size() == 1 &&
+                          incoming().connectedUserIds[0] is string &&
+                          isAcceptedInTransaction(userId, incoming().connectedUserIds[0])) ||
+                         (userId != request.auth.uid &&
+                          incoming().connectedUserIds.size() == 1 &&
+                          incoming().connectedUserIds[0] == request.auth.uid &&
+                          isAcceptedInTransaction(userId, request.auth.uid))
+                       );
+      allow update: if isValidId(userId) && isSignedIn() &&
+                       isValidUserConnections(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['connectedUserIds', 'updatedAt']) &&
+                       (isOwnerConnectionUpdate(userId) || isPeerConnectionUpdate(userId));
+      allow delete: if isValidId(userId) && isOwner(userId);
+    }
+
     match /conversations/{conversationId} {
-      allow get: if isValidId(conversationId) && isSignedIn() && request.auth.uid in existing().participantUids;
+      allow get: if isValidId(conversationId) && isSignedIn() && (resource == null || request.auth.uid in existing().participantUids);
       allow list: if isSignedIn() && request.auth.uid in resource.data.participantUids;
       allow create: if isValidId(conversationId) && isSignedIn() &&
                        isValidConversation(incoming()) &&
-                       request.auth.uid in incoming().participantUids;
+                       request.auth.uid in incoming().participantUids &&
+                       incoming().participantUids[0] is string &&
+                       incoming().participantUids[1] is string &&
+                       incoming().participantUids[0] != incoming().participantUids[1] &&
+                       conversationId == deterministicPairId('dm', incoming().participantUids[0], incoming().participantUids[1]) &&
+                       areConnected(incoming().participantUids[0], incoming().participantUids[1]) &&
+                       !isBlockedEitherWay(incoming().participantUids[0], incoming().participantUids[1]);
       allow update: if isValidId(conversationId) && isSignedIn() &&
                        request.auth.uid in existing().participantUids &&
                        isValidConversation(incoming()) &&
                        incoming().participantUids == existing().participantUids &&
-                       incoming().createdAt == existing().createdAt &&
+                       (!('collegeId' in existing()) || incoming().collegeId == existing().collegeId) &&
+                       (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
                          'lastMessageText', 'lastMessageSenderUid', 'lastMessageType', 'lastMessageAt',
                          'pinnedBy', 'archivedBy', 'mutedBy', 'deletedBy', 'typingUids',
-                         'unreadCounts', 'participantNames', 'updatedAt'
+                         'unreadCounts', 'participantNames', 'participantTypes', 'collegeId', 'createdAt', 'updatedAt'
                        ]);
 
       match /messages/{messageId} {
-        allow get: if isValidId(messageId) && isSignedIn() && request.auth.uid in existing().participantUids;
-        allow list: if isSignedIn() && request.auth.uid in resource.data.participantUids;
+        allow get: if isValidId(messageId) && isSignedIn() && (
+                      (resource == null && isConversationParticipant(conversationId)) ||
+                      (resource != null && (request.auth.uid in existing().participantUids || isConversationParticipant(conversationId)))
+                    );
+        allow list: if isSignedIn() && (
+                       request.auth.uid in resource.data.participantUids ||
+                       isConversationParticipant(conversationId)
+                     );
         allow create: if isValidId(messageId) && isSignedIn() &&
                          isValidChatMessage(incoming()) &&
                          incoming().conversationId == conversationId &&
                          incoming().senderUid == request.auth.uid &&
-                         request.auth.uid in incoming().participantUids;
+                         request.auth.uid in incoming().participantUids &&
+                         incoming().participantUids[0] is string &&
+                         incoming().participantUids[1] is string &&
+                         incoming().participantUids[0] != incoming().participantUids[1] &&
+                         exists(/databases/$(database)/documents/conversations/$(conversationId)) &&
+                         incoming().participantUids[0] in get(/databases/$(database)/documents/conversations/$(conversationId)).data.participantUids &&
+                         incoming().participantUids[1] in get(/databases/$(database)/documents/conversations/$(conversationId)).data.participantUids &&
+                         areConnected(incoming().participantUids[0], incoming().participantUids[1]) &&
+                         !isBlockedEitherWay(incoming().participantUids[0], incoming().participantUids[1]);
         allow update: if isValidId(messageId) && isSignedIn() &&
-                         request.auth.uid in existing().participantUids &&
+                         (request.auth.uid in existing().participantUids || isConversationParticipant(conversationId)) &&
                          isValidChatMessage(incoming()) &&
                          incoming().conversationId == existing().conversationId &&
                          incoming().senderUid == existing().senderUid &&
                          incoming().participantUids == existing().participantUids &&
                          incoming().createdAt == existing().createdAt && (
                            (existing().senderUid == request.auth.uid &&
-                            incoming().diff(existing()).affectedKeys().hasOnly(['text', 'editedFlag', 'deletedFlag', 'reactions', 'readBy', 'deliveredTo', 'deletedForUids', 'updatedAt'])) ||
+                            incoming().diff(existing()).affectedKeys().hasOnly([
+                              'text', 'editedFlag', 'deletedFlag', 'mediaBase64', 'attachmentName', 'attachmentMime',
+                              'reactions', 'readBy', 'deliveredTo', 'deletedForUids', 'updatedAt'
+                            ]) &&
+                            (incoming().deletedFlag == true || (
+                              incoming().get('mediaBase64', null) == existing().get('mediaBase64', null) &&
+                              incoming().get('attachmentName', null) == existing().get('attachmentName', null) &&
+                              incoming().get('attachmentMime', null) == existing().get('attachmentMime', null)
+                            ))) ||
                            incoming().diff(existing()).affectedKeys().hasOnly(['reactions', 'readBy', 'deliveredTo', 'deletedForUids', 'updatedAt'])
                          );
       }
     }
 
     match /statuses/{statusId} {
-      allow get: if isValidId(statusId) && isSignedIn();
-      allow list: if isSignedIn() && resource.data.collegeId is string;
+      allow get: if isValidId(statusId) && isSignedIn() && (
+                    resource == null ||
+                    existing().authorUid == request.auth.uid ||
+                    canViewStatusData(existing(), request.auth.uid)
+                  );
+      allow list: if isSignedIn() &&
+                     hasDirectoryProfile(request.auth.uid) &&
+                     directoryData(request.auth.uid).accountSuspended == false &&
+                     resource.data.collegeId == directoryData(request.auth.uid).collegeId;
       allow create: if isValidId(statusId) && isSignedIn() &&
                        isValidCampusStatus(incoming()) &&
                        incoming().authorUid == request.auth.uid &&
+                       incoming().viewerCount == 0 &&
+                       incoming().reactionCount == 0 &&
+                       incoming().clapCount == 0 &&
+                       incoming().fireCount == 0 &&
+                       incoming().heartCount == 0 &&
+                       incoming().graduationCount == 0 &&
                        (incoming().announcementKind != 'OFFICIAL_ANNOUNCEMENT' ||
                         isAdmin() ||
                         (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
                          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.accountType == 'FACULTY'));
       allow update: if isValidId(statusId) && isSignedIn() &&
-                       isValidCampusStatus(incoming()) &&
+                       resource != null &&
                        incoming().authorUid == existing().authorUid &&
-                       incoming().createdAt == existing().createdAt && (
+                       incoming().collegeId == existing().collegeId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp &&
+                       incoming().updatedAt <= request.time && (
                          (existing().authorUid == request.auth.uid &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['text', 'audience', 'viewerCount', 'updatedAt'])) ||
-                         incoming().diff(existing()).affectedKeys().hasOnly(['viewerCount', 'updatedAt'])
+                          incoming().diff(existing()).affectedKeys().hasOnly(['text', 'audience', 'updatedAt']) &&
+                          incoming().text is string && incoming().text.size() <= 1000 &&
+                          incoming().audience in ['CONNECTIONS', 'BRANCH', 'CONNECTIONS_AND_BRANCH', 'CENTRAL']) ||
+                         (existing().authorUid != request.auth.uid && (
+                           (incoming().diff(existing()).affectedKeys().hasOnly(['viewerCount', 'updatedAt']) &&
+                            incoming().viewerCount is int &&
+                            isValidStatusViewIncrement(statusId, request.auth.uid)) ||
+                           (incoming().diff(existing()).affectedKeys().hasOnly(['reactionCount', 'clapCount', 'fireCount', 'heartCount', 'graduationCount', 'updatedAt']) &&
+                            incoming().reactionCount is int &&
+                            incoming().clapCount is int &&
+                            incoming().fireCount is int &&
+                            incoming().heartCount is int &&
+                            incoming().graduationCount is int &&
+                            isValidStatusReactionCountUpdate(statusId, request.auth.uid))
+                         ) && canViewStatusData(existing(), request.auth.uid))
                        );
       allow delete: if isValidId(statusId) && isSignedIn() && (existing().authorUid == request.auth.uid || isAdmin());
+    }
 
-      match /views/{viewerUid} {
-        allow get: if isValidId(viewerUid) && isSignedIn() && (request.auth.uid == viewerUid || existing().authorUid == request.auth.uid);
-        allow list: if isSignedIn() && resource.data.authorUid == request.auth.uid;
-        allow create, update: if isValidId(viewerUid) && isOwner(viewerUid) &&
-                                 incoming().viewerUid == request.auth.uid &&
-                                 incoming().statusId == statusId &&
-                                 isValidStatusView(incoming());
-      }
+    match /status_views/{viewId} {
+      allow get: if isValidId(viewId) && isSignedIn() && (
+                    (resource == null && viewId.matches('.*_' + request.auth.uid + '$')) ||
+                    (resource != null && (existing().authorUid == request.auth.uid || existing().viewerId == request.auth.uid))
+                  );
+      allow list: if isSignedIn() && (resource.data.authorUid == request.auth.uid || resource.data.viewerId == request.auth.uid);
+      allow create: if isValidId(viewId) && isSignedIn() &&
+                       isValidStatusView(incoming()) &&
+                       incoming().viewerId == request.auth.uid &&
+                       incoming().viewerId != incoming().authorUid &&
+                       viewId == incoming().statusId + '_' + request.auth.uid &&
+                       exists(/databases/$(database)/documents/statuses/$(incoming().statusId)) &&
+                       get(/databases/$(database)/documents/statuses/$(incoming().statusId)).data.authorUid == incoming().authorUid &&
+                       canViewStatusData(get(/databases/$(database)/documents/statuses/$(incoming().statusId)).data, request.auth.uid);
+      allow update, delete: if false;
+    }
+
+    match /status_reactions/{reactionId} {
+      allow get: if isValidId(reactionId) && isSignedIn() && (
+                    (resource == null && reactionId.matches('.*_' + request.auth.uid + '$')) ||
+                    (resource != null && (existing().authorUid == request.auth.uid || existing().userId == request.auth.uid))
+                  );
+      allow list: if isSignedIn() && (resource.data.authorUid == request.auth.uid || resource.data.userId == request.auth.uid);
+      allow create: if isValidId(reactionId) && isSignedIn() &&
+                       isValidStatusReaction(incoming()) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().userId != incoming().authorUid &&
+                       reactionId == incoming().statusId + '_' + request.auth.uid &&
+                       exists(/databases/$(database)/documents/statuses/$(incoming().statusId)) &&
+                       get(/databases/$(database)/documents/statuses/$(incoming().statusId)).data.authorUid == incoming().authorUid &&
+                       canViewStatusData(get(/databases/$(database)/documents/statuses/$(incoming().statusId)).data, request.auth.uid);
+      allow update: if isValidId(reactionId) && isSignedIn() &&
+                       existing().userId == request.auth.uid &&
+                       isValidStatusReaction(incoming()) &&
+                       incoming().statusId == existing().statusId &&
+                       incoming().authorUid == existing().authorUid &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       canViewStatusData(get(/databases/$(database)/documents/statuses/$(existing().statusId)).data, request.auth.uid) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['reactionType', 'updatedAt']);
+      allow delete: if isValidId(reactionId) && isSignedIn() && existing().userId == request.auth.uid;
     }
 
     match /groups/{groupId} {
@@ -546,7 +843,7 @@ service cloud.firestore {
       allow delete: if isValidId(groupId) && isSignedIn() && (existing().creatorUid == request.auth.uid || isAdmin());
 
       match /messages/{messageId} {
-        allow get: if isValidId(messageId) && isSignedIn() && request.auth.uid in existing().memberUids;
+        allow get: if isValidId(messageId) && isSignedIn() && (resource == null || request.auth.uid in existing().memberUids);
         allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
         allow create: if isValidId(messageId) && isSignedIn() &&
                          isValidGroupMessage(incoming()) &&
@@ -564,7 +861,7 @@ service cloud.firestore {
     }
 
     match /reports/{reportId} {
-      allow get: if isValidId(reportId) && isSignedIn() && (existing().reporterUid == request.auth.uid || isAdmin());
+      allow get: if isValidId(reportId) && isSignedIn() && (resource == null || existing().reporterUid == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.reporterUid == request.auth.uid || isAdmin());
       allow create: if isValidId(reportId) && isSignedIn() &&
                        isValidReport(incoming()) &&
