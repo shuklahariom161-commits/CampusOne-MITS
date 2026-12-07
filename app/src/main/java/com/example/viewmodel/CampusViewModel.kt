@@ -1,15 +1,20 @@
 package com.example.viewmodel
 
+import android.content.Context
+import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.AccountType
 import com.example.data.AnnouncementKind
 import com.example.data.AppNotification
+import com.example.data.AttachmentDownloadState
 import com.example.data.BlockedUser
 import com.example.data.CampusGroup
 import com.example.data.CampusRepository
 import com.example.data.CampusStatus
+import com.example.data.ChatAttachmentPayload
+import com.example.data.ChatFileManager
 import com.example.data.ChatMessage
 import com.example.data.CollegeCatalog
 import com.example.data.CollegeInfo
@@ -26,6 +31,7 @@ import com.example.data.MessageType
 import com.example.data.MessagingAndFeedRepository
 import com.example.data.ModerationReport
 import com.example.data.OnlineVisibility
+import com.example.data.PendingAttachmentUpload
 import com.example.data.ProfileVisibility
 import com.example.data.ReportStatus
 import com.example.data.StatusAudience
@@ -33,6 +39,7 @@ import com.example.data.StatusMediaType
 import com.example.data.StatusReaction
 import com.example.data.StatusReactionType
 import com.example.data.StatusView
+import com.example.data.TransferStatus
 import com.example.data.UserAccount
 import com.example.data.UserConnections
 import com.example.data.VerificationStatus
@@ -42,6 +49,8 @@ import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import java.io.File
+import java.util.UUID
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -95,6 +104,15 @@ class CampusViewModel(
 
     private val _darkThemeOverride = MutableStateFlow<Boolean?>(null)
     val darkThemeOverride: StateFlow<Boolean?> = _darkThemeOverride.asStateFlow()
+
+    private val _pendingUploads = MutableStateFlow<List<PendingAttachmentUpload>>(emptyList())
+    val pendingUploads: StateFlow<List<PendingAttachmentUpload>> = _pendingUploads.asStateFlow()
+
+    private val _attachmentDownloads = MutableStateFlow<Map<String, AttachmentDownloadState>>(emptyMap())
+    val attachmentDownloads: StateFlow<Map<String, AttachmentDownloadState>> = _attachmentDownloads.asStateFlow()
+
+    private val _groupPhotoBusy = MutableStateFlow(false)
+    val groupPhotoBusy: StateFlow<Boolean> = _groupPhotoBusy.asStateFlow()
 
     val myAccountState: StateFlow<UiState<UserAccount?>> =
         campusRepo.observeMyAccount(currentUserId).toUiStateFlow()
@@ -229,12 +247,18 @@ class CampusViewModel(
 
     private val lastDeliveredCheckSeconds = mutableMapOf<String, Long>()
 
+    private var lastEnsuredAccountKey: String? = null
+
     init {
         viewModelScope.launch {
             myAccountState.collect { state ->
                 val acc = (state as? UiState.Success)?.data
                 if (acc != null) {
-                    campusRepo.ensureConnectionsAndProfileHashes(acc)
+                    val key = "${acc.userId}:${acc.collegeEmail}"
+                    if (lastEnsuredAccountKey != key) {
+                        lastEnsuredAccountKey = key
+                        campusRepo.ensureConnectionsAndProfileHashes(acc)
+                    }
                 }
             }
         }
@@ -294,31 +318,31 @@ class CampusViewModel(
 
     fun completeOnboarding(
         username: String,
-        realName: String,
-        collegeEmail: String,
-        collegeEmailVerified: Boolean,
-        accountType: AccountType,
+        fullName: String,
+        verifiedCollegeEmail: String,
         college: CollegeInfo,
         branch: String,
         department: String,
         semester: String,
         enrollmentNumber: String,
-        facultyDesignation: String,
+        facultyId: String,
+        designation: String,
+        croppedProfileFile: File? = null,
         onDone: (Result<Unit>) -> Unit
     ) {
         viewModelScope.launch {
             val res = campusRepo.completeRegistration(
                 username = username,
-                realName = realName,
-                collegeEmail = collegeEmail,
-                collegeEmailVerified = collegeEmailVerified,
-                accountType = accountType,
+                fullName = fullName,
+                verifiedCollegeEmail = verifiedCollegeEmail,
                 college = college,
                 branch = branch,
                 department = department,
                 semester = semester,
                 enrollmentNumber = enrollmentNumber,
-                facultyDesignation = facultyDesignation
+                facultyId = facultyId,
+                designation = designation,
+                croppedProfileFile = croppedProfileFile
             )
             emitResultToast(res, "Welcome to CampusOne!")
             onDone(res)
@@ -454,6 +478,327 @@ class CampusViewModel(
         }
     }
 
+    fun sendChatAttachment(
+        context: Context,
+        conversation: Conversation,
+        uri: Uri,
+        forcedType: MessageType? = null,
+        caption: String = "",
+        replyTo: ChatMessage? = null,
+        onQueued: (Boolean) -> Unit = {}
+    ) {
+        val acc = (myAccountState.value as? UiState.Success)?.data ?: return
+        val appContext = context.applicationContext
+        viewModelScope.launch {
+            val stagedRes = ChatFileManager.stageUriForUpload(appContext, uri, forcedType)
+            stagedRes.fold(
+                onSuccess = { staged ->
+                    onQueued(true)
+                    val transferId = "msg_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+                    val item = PendingAttachmentUpload(
+                        transferId = transferId,
+                        targetKind = "DM",
+                        targetId = conversation.id,
+                        conversation = conversation,
+                        stagedFilePath = staged.file.absolutePath,
+                        fileName = staged.fileName,
+                        mimeType = staged.mimeType,
+                        sizeBytes = staged.sizeBytes,
+                        messageType = staged.messageType,
+                        caption = caption.trim(),
+                        replyToMessageId = replyTo?.id,
+                        replyToPreview = replyTo?.let { "@${it.senderUsername}: ${it.text.ifBlank { it.messageType }.take(80)}" },
+                        progress = 0.02f,
+                        status = TransferStatus.UPLOADING
+                    )
+                    _pendingUploads.value = _pendingUploads.value + item
+                    executePendingUpload(acc, item)
+                },
+                onFailure = { err ->
+                    onQueued(false)
+                    _toastMessage.tryEmit(err.message ?: "Unable to attach file.")
+                }
+            )
+        }
+    }
+
+    fun sendGroupAttachment(
+        context: Context,
+        group: CampusGroup,
+        uri: Uri,
+        forcedType: MessageType? = null,
+        caption: String = "",
+        replyTo: GroupMessage? = null,
+        onQueued: (Boolean) -> Unit = {}
+    ) {
+        val acc = (myAccountState.value as? UiState.Success)?.data ?: return
+        val appContext = context.applicationContext
+        viewModelScope.launch {
+            val stagedRes = ChatFileManager.stageUriForUpload(appContext, uri, forcedType)
+            stagedRes.fold(
+                onSuccess = { staged ->
+                    onQueued(true)
+                    val transferId = "gmsg_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+                    val item = PendingAttachmentUpload(
+                        transferId = transferId,
+                        targetKind = "GROUP",
+                        targetId = group.id,
+                        group = group,
+                        stagedFilePath = staged.file.absolutePath,
+                        fileName = staged.fileName,
+                        mimeType = staged.mimeType,
+                        sizeBytes = staged.sizeBytes,
+                        messageType = staged.messageType,
+                        caption = caption.trim(),
+                        replyToMessageId = replyTo?.id,
+                        replyToPreview = replyTo?.let { "@${it.senderUsername}: ${it.text.ifBlank { it.messageType }.take(80)}" },
+                        progress = 0.02f,
+                        status = TransferStatus.UPLOADING
+                    )
+                    _pendingUploads.value = _pendingUploads.value + item
+                    executePendingUpload(acc, item)
+                },
+                onFailure = { err ->
+                    onQueued(false)
+                    _toastMessage.tryEmit(err.message ?: "Unable to attach file.")
+                }
+            )
+        }
+    }
+
+    fun retryAttachmentUpload(transferId: String) {
+        val acc = (myAccountState.value as? UiState.Success)?.data ?: return
+        val item = _pendingUploads.value.firstOrNull { it.transferId == transferId } ?: return
+        if (item.status == TransferStatus.UPLOADING) return
+        val resetItem = item.copy(status = TransferStatus.UPLOADING, progress = 0.02f, errorMessage = null)
+        updatePendingUpload(resetItem)
+        viewModelScope.launch {
+            executePendingUpload(acc, resetItem)
+        }
+    }
+
+    fun dismissPendingUpload(transferId: String) {
+        val item = _pendingUploads.value.firstOrNull { it.transferId == transferId }
+        _pendingUploads.value = _pendingUploads.value.filterNot { it.transferId == transferId }
+        if (item != null) {
+            runCatching { File(item.stagedFilePath).delete() }
+        }
+    }
+
+    private fun updatePendingUpload(updated: PendingAttachmentUpload) {
+        _pendingUploads.value = _pendingUploads.value.map { if (it.transferId == updated.transferId) updated else it }
+    }
+
+    private suspend fun executePendingUpload(acc: UserAccount, item: PendingAttachmentUpload) {
+        val stagedFile = File(item.stagedFilePath)
+        val storagePath = if (item.targetKind == "DM") {
+            "chat_files/${item.targetId}/${item.transferId}/${item.fileName}"
+        } else {
+            "group_files/${item.targetId}/${item.transferId}/${item.fileName}"
+        }
+        val targetField = if (item.targetKind == "DM") "conversationId" else "groupId"
+
+        val uploadRes = ChatFileManager.uploadToFirebaseStorage(
+            stagedFile = stagedFile,
+            storagePath = storagePath,
+            mimeType = item.mimeType,
+            senderUid = acc.userId,
+            targetField = targetField,
+            targetId = item.targetId,
+            fileName = item.fileName,
+            onProgress = { pct ->
+                val current = _pendingUploads.value.firstOrNull { it.transferId == item.transferId }
+                if (current != null && current.status == TransferStatus.UPLOADING) {
+                    updatePendingUpload(current.copy(progress = pct))
+                }
+            }
+        )
+
+        var uploadDownloadUrl: String? = null
+        var resolvedStoragePath: String? = storagePath
+        var fallbackBase64: String? = null
+        var uploadFailureMsg: String? = null
+
+        uploadRes.fold(
+            onSuccess = { downloadUrl ->
+                uploadDownloadUrl = downloadUrl
+            },
+            onFailure = { err ->
+                if (ChatFileManager.isStorageUnprovisionedError(err)) {
+                    val encoded = ChatFileManager.encodeAttachmentFallbackBase64(stagedFile, item.messageType)
+                    if (encoded != null) {
+                        fallbackBase64 = encoded
+                        resolvedStoragePath = null
+                    } else {
+                        uploadFailureMsg = "Files over 240 KB require Firebase Storage to be enabled in the Firebase Console for this project."
+                    }
+                } else {
+                    uploadFailureMsg = err.message ?: "File upload failed."
+                }
+            }
+        )
+
+        if (uploadFailureMsg != null) {
+            val current = _pendingUploads.value.firstOrNull { it.transferId == item.transferId } ?: item
+            updatePendingUpload(current.copy(status = TransferStatus.FAILED, errorMessage = uploadFailureMsg))
+            _toastMessage.tryEmit(uploadFailureMsg!!)
+            return
+        }
+
+        val sendRes = if (item.targetKind == "DM" && item.conversation != null) {
+            feedRepo.sendMessage(
+                conversation = item.conversation,
+                me = acc,
+                text = item.caption,
+                messageType = item.messageType,
+                attachmentName = item.fileName,
+                attachmentMime = item.mimeType,
+                mediaBase64 = fallbackBase64,
+                replyTo = null,
+                messageIdOverride = item.transferId,
+                fileUrl = uploadDownloadUrl,
+                storagePath = resolvedStoragePath,
+                fileSizeBytes = item.sizeBytes,
+                replyToMessageIdOverride = item.replyToMessageId,
+                replyToPreviewOverride = item.replyToPreview
+            )
+        } else if (item.targetKind == "GROUP" && item.group != null) {
+            feedRepo.sendGroupMessage(
+                group = item.group,
+                me = acc,
+                text = item.caption,
+                messageType = item.messageType,
+                attachmentName = item.fileName,
+                attachmentMime = item.mimeType,
+                mediaBase64 = fallbackBase64,
+                replyTo = null,
+                messageIdOverride = item.transferId,
+                fileUrl = uploadDownloadUrl,
+                storagePath = resolvedStoragePath,
+                fileSizeBytes = item.sizeBytes,
+                replyToMessageIdOverride = item.replyToMessageId,
+                replyToPreviewOverride = item.replyToPreview
+            )
+        } else {
+            Result.failure(IllegalStateException("Missing target chat for attachment."))
+        }
+
+        sendRes.fold(
+            onSuccess = {
+                _pendingUploads.value = _pendingUploads.value.filterNot { it.transferId == item.transferId }
+                runCatching { stagedFile.delete() }
+            },
+            onFailure = { err ->
+                val msg = err.message ?: "Failed to deliver file message."
+                val current = _pendingUploads.value.firstOrNull { it.transferId == item.transferId } ?: item
+                updatePendingUpload(current.copy(status = TransferStatus.FAILED, errorMessage = msg))
+                _toastMessage.tryEmit(msg)
+            }
+        )
+    }
+
+    fun downloadAttachment(
+        context: Context,
+        payload: ChatAttachmentPayload,
+        onReady: (File) -> Unit = {}
+    ) {
+        val appContext = context.applicationContext
+        val current = _attachmentDownloads.value[payload.messageId]
+        if (current?.status == TransferStatus.DOWNLOADING) return
+
+        val existing = ChatFileManager.getCachedAttachmentFile(appContext, payload)
+        if (existing != null) {
+            _attachmentDownloads.value = _attachmentDownloads.value + (
+                payload.messageId to AttachmentDownloadState(
+                    messageId = payload.messageId,
+                    status = TransferStatus.COMPLETED,
+                    progress = 1f,
+                    localFilePath = existing.absolutePath
+                )
+            )
+            onReady(existing)
+            return
+        }
+
+        viewModelScope.launch {
+            _attachmentDownloads.value = _attachmentDownloads.value + (
+                payload.messageId to AttachmentDownloadState(
+                    messageId = payload.messageId,
+                    status = TransferStatus.DOWNLOADING,
+                    progress = 0.02f
+                )
+            )
+            val res = ChatFileManager.ensureLocalAttachmentFile(appContext, payload) { pct ->
+                _attachmentDownloads.value = _attachmentDownloads.value + (
+                    payload.messageId to AttachmentDownloadState(
+                        messageId = payload.messageId,
+                        status = TransferStatus.DOWNLOADING,
+                        progress = pct
+                    )
+                )
+            }
+            res.fold(
+                onSuccess = { file ->
+                    _attachmentDownloads.value = _attachmentDownloads.value + (
+                        payload.messageId to AttachmentDownloadState(
+                            messageId = payload.messageId,
+                            status = TransferStatus.COMPLETED,
+                            progress = 1f,
+                            localFilePath = file.absolutePath
+                        )
+                    )
+                    onReady(file)
+                },
+                onFailure = { err ->
+                    val msg = err.message ?: "Download failed."
+                    _attachmentDownloads.value = _attachmentDownloads.value + (
+                        payload.messageId to AttachmentDownloadState(
+                            messageId = payload.messageId,
+                            status = TransferStatus.FAILED,
+                            progress = 0f,
+                            errorMessage = msg
+                        )
+                    )
+                    _toastMessage.tryEmit(msg)
+                }
+            )
+        }
+    }
+
+    fun saveAttachmentToDownloads(context: Context, payload: ChatAttachmentPayload) {
+        val appContext = context.applicationContext
+        downloadAttachment(appContext, payload) { file ->
+            viewModelScope.launch {
+                val res = ChatFileManager.saveFileToDeviceDownloads(appContext, file, payload.fileName, payload.mimeType)
+                emitResultToast(res.map {}, res.getOrNull())
+            }
+        }
+    }
+
+    fun openAttachmentExternally(context: Context, payload: ChatAttachmentPayload) {
+        val appContext = context.applicationContext
+        downloadAttachment(appContext, payload) { file ->
+            val res = ChatFileManager.openFileWithExternalApp(appContext, file, payload.mimeType, payload.fileName)
+            if (res.isFailure) {
+                emitResultToast(res)
+            }
+        }
+    }
+
+    fun shareAttachment(context: Context, payload: ChatAttachmentPayload) {
+        val appContext = context.applicationContext
+        downloadAttachment(appContext, payload) { file ->
+            val res = ChatFileManager.shareLocalFile(appContext, file, payload.mimeType, payload.fileName)
+            if (res.isFailure) {
+                emitResultToast(res)
+            }
+        }
+    }
+
+    fun notifyMessage(text: String) {
+        _toastMessage.tryEmit(text)
+    }
+
     fun markConversationRead(conversation: Conversation, messages: List<ChatMessage>) {
         val acc = (myAccountState.value as? UiState.Success)?.data ?: return
         viewModelScope.launch {
@@ -567,21 +912,82 @@ class CampusViewModel(
         subject: String,
         privacy: GroupPrivacy,
         joinPolicy: GroupJoinPolicy,
+        allowMembersEditInfo: Boolean = false,
+        croppedPhotoFile: File? = null,
         onCreated: (String) -> Unit = {}
     ) {
         val acc = (myAccountState.value as? UiState.Success)?.data ?: return
         viewModelScope.launch {
-            val res = feedRepo.createGroup(
-                acc, name, description, category, branchRestriction,
-                departmentRestriction, semesterRestriction, subject, privacy, joinPolicy
-            )
-            res.fold(
-                onSuccess = { gid ->
-                    _toastMessage.tryEmit("Group \"$name\" created")
-                    onCreated(gid)
-                },
-                onFailure = { emitResultToast(res) }
-            )
+            _groupPhotoBusy.value = true
+            try {
+                var photoWarning: String? = null
+                val res = feedRepo.createGroup(
+                    me = acc,
+                    name = name,
+                    description = description,
+                    category = category,
+                    branchRestriction = branchRestriction,
+                    departmentRestriction = departmentRestriction,
+                    semesterRestriction = semesterRestriction,
+                    subject = subject,
+                    privacy = privacy,
+                    joinPolicy = joinPolicy,
+                    allowMembersEditInfo = allowMembersEditInfo,
+                    croppedPhotoFile = croppedPhotoFile,
+                    onPhotoWarning = { photoWarning = it }
+                )
+                res.fold(
+                    onSuccess = { gid ->
+                        _toastMessage.tryEmit(photoWarning ?: "Group \"$name\" created")
+                        onCreated(gid)
+                    },
+                    onFailure = { emitResultToast(res) }
+                )
+            } finally {
+                _groupPhotoBusy.value = false
+            }
+        }
+    }
+
+    fun updateGroupPhoto(group: CampusGroup, croppedPhotoFile: File) {
+        viewModelScope.launch {
+            _groupPhotoBusy.value = true
+            try {
+                emitResultToast(
+                    feedRepo.updateGroupProfilePicture(group, croppedPhotoFile),
+                    "Group profile picture updated"
+                )
+            } finally {
+                _groupPhotoBusy.value = false
+            }
+        }
+    }
+
+    fun removeGroupPhoto(group: CampusGroup) {
+        viewModelScope.launch {
+            _groupPhotoBusy.value = true
+            try {
+                emitResultToast(
+                    feedRepo.removeGroupProfilePicture(group),
+                    "Group profile picture removed"
+                )
+            } finally {
+                _groupPhotoBusy.value = false
+            }
+        }
+    }
+
+    fun updateGroupDetails(
+        group: CampusGroup,
+        name: String,
+        description: String,
+        allowMembersEditInfo: Boolean? = null,
+        onDone: (Boolean) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val res = feedRepo.updateGroupDetails(group, name, description, allowMembersEditInfo)
+            emitResultToast(res, "Group info updated")
+            onDone(res.isSuccess)
         }
     }
 
@@ -622,12 +1028,13 @@ class CampusViewModel(
         text: String,
         messageType: MessageType = MessageType.TEXT,
         attachmentName: String? = null,
+        attachmentMime: String? = null,
         mediaBase64: String? = null,
         replyTo: GroupMessage? = null
     ) {
         val acc = (myAccountState.value as? UiState.Success)?.data ?: return
         viewModelScope.launch {
-            emitResultToast(feedRepo.sendGroupMessage(group, acc, text, messageType, attachmentName, mediaBase64, replyTo))
+            emitResultToast(feedRepo.sendGroupMessage(group, acc, text, messageType, attachmentName, attachmentMime, mediaBase64, replyTo))
         }
     }
 

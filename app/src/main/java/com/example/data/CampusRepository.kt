@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
+import java.io.File
 import java.util.UUID
 
 class CampusRepository(
@@ -32,7 +33,7 @@ class CampusRepository(
 
     private fun requireUserId(): String =
         auth.currentUser?.uid
-            ?: throw IllegalStateException("User must be signed in with Google before accessing CampusOne.")
+            ?: throw IllegalStateException("User must be signed in to CampusOne before accessing campus features.")
 
     private fun <T> Flow<T>.logFirestoreErrors(op: OperationType, path: String, expectedUid: String): Flow<T> =
         catch { error ->
@@ -201,64 +202,124 @@ class CampusRepository(
 
     suspend fun completeRegistration(
         username: String,
-        realName: String,
-        collegeEmail: String,
-        collegeEmailVerified: Boolean,
-        accountType: AccountType,
+        fullName: String,
+        verifiedCollegeEmail: String,
         college: CollegeInfo,
         branch: String,
         department: String,
         semester: String,
         enrollmentNumber: String,
-        facultyDesignation: String
+        facultyId: String,
+        designation: String,
+        croppedProfileFile: File? = null
     ): Result<Unit> = try {
         val uid = requireUserId()
-        val authEmail = auth.currentUser?.email ?: collegeEmail
+        val resolvedRole = DomainRolePolicy.resolveForEmail(verifiedCollegeEmail)
+            ?: throw IllegalArgumentException("Only verified @mitsgwl.ac.in (Student) or @mitsgwalior.in (Faculty) emails are allowed.")
+        val authEmail = auth.currentUser?.email?.trim()?.takeIf { it.isNotBlank() }
+        if (authEmail != null && !authEmail.equals(resolvedRole.email, ignoreCase = true)) {
+            throw IllegalStateException("Verified email mismatch. Please sign in again with your college email.")
+        }
+
+        val accountType = resolvedRole.accountType
         val cleanUsername = username.trim()
         require(cleanUsername.matches(Regex("^[a-zA-Z0-9._]{3,30}$"))) {
             "Username must be 3-30 characters using letters, numbers, '.' or '_'."
         }
-        require(realName.trim().isNotEmpty()) { "Real name is required for campus verification." }
+        val cleanFullName = fullName.trim()
+        require(cleanFullName.isNotEmpty()) { "Full name is required for campus verification." }
+
+        if (accountType == AccountType.STUDENT) {
+            require(enrollmentNumber.trim().isNotEmpty()) { "Enrollment number is required for student accounts." }
+            require(branch.trim().isNotEmpty()) { "Branch is required for student accounts." }
+            require(semester.trim().isNotEmpty()) { "Year / Semester is required for student accounts." }
+        } else {
+            require(facultyId.trim().isNotEmpty()) { "Faculty ID is required for faculty accounts." }
+            require(department.trim().isNotEmpty()) { "Department is required for faculty accounts." }
+            require(designation.trim().isNotEmpty()) { "Designation is required for faculty accounts." }
+        }
+
+        val effectiveCollegeId = resolvedRole.collegeId
+        val effectiveCollegeName = college.name.ifBlank { resolvedRole.collegeName }.take(120)
+        val effectiveShortName = college.shortName.ifBlank { "MITS" }
 
         val existing = db.collection("directory_profiles")
-            .whereEqualTo("collegeId", college.id)
+            .whereEqualTo("collegeId", effectiveCollegeId)
             .whereEqualTo("accountSuspended", false)
             .whereEqualTo("usernameLower", cleanUsername.lowercase())
             .get()
             .await()
         val conflict = existing.documents.any { it.id != uid }
-        require(!conflict) { "Username @$cleanUsername is already taken at ${college.shortName}." }
+        require(!conflict) { "Username @$cleanUsername is already taken at $effectiveShortName." }
 
-        val isDomainApproved = CollegeCatalog.isApprovedDomain(collegeEmail, college)
-        val verification = if (isDomainApproved && collegeEmailVerified) {
-            VerificationStatus.VERIFIED.name
-        } else {
-            VerificationStatus.PENDING.name
+        var profilePictureUrl: String? = null
+        var profilePictureStoragePath: String? = null
+        var avatarBase64: String? = null
+
+        if (croppedProfileFile != null && croppedProfileFile.exists() && croppedProfileFile.length() > 0L) {
+            try {
+                val suffix = UUID.randomUUID().toString().replace("-", "").take(6)
+                val candidatePath = "profile_pictures/$uid/dp_${System.currentTimeMillis()}_$suffix.jpg"
+                val uploadRes = ChatFileManager.uploadProfilePictureToStorage(
+                    stagedFile = croppedProfileFile,
+                    storagePath = candidatePath,
+                    uploaderUid = uid
+                )
+                uploadRes.fold(
+                    onSuccess = { url ->
+                        profilePictureUrl = url
+                        profilePictureStoragePath = candidatePath
+                    },
+                    onFailure = { err ->
+                        val fallback = if (ChatFileManager.isStorageUnprovisionedError(err)) {
+                            ChatFileManager.encodeImageFileToBase64(croppedProfileFile, maxBase64Chars = 220_000, maxSidePx = 512)
+                        } else null
+                        if (fallback != null) {
+                            avatarBase64 = fallback
+                        }
+                    }
+                )
+            } finally {
+                runCatching { croppedProfileFile.delete() }
+            }
         }
 
+        val verification = VerificationStatus.VERIFIED.name
+        val cleanEnrollment = if (accountType == AccountType.STUDENT) enrollmentNumber.trim().uppercase().take(40) else ""
+        val cleanFacultyId = if (accountType == AccountType.FACULTY) facultyId.trim().uppercase().take(40) else ""
+        val cleanDesignation = if (accountType == AccountType.FACULTY) designation.trim().take(60) else ""
+        val cleanSemester = if (accountType == AccountType.STUDENT) semester.trim().take(30) else ""
+
         val enrollmentHash = if (accountType == AccountType.STUDENT) {
-            CampusCrypto.enrollmentLookupHash(college.id, enrollmentNumber)
+            CampusCrypto.enrollmentLookupHash(effectiveCollegeId, cleanEnrollment)
         } else ""
-        val emailHash = CampusCrypto.emailLookupHash(college.id, collegeEmail)
+        val emailHash = CampusCrypto.emailLookupHash(effectiveCollegeId, resolvedRole.email)
 
         val userPayload = mapOf(
             "userId" to uid,
             "username" to cleanUsername,
-            "realName" to realName.trim().take(80),
-            "email" to authEmail.take(120),
-            "collegeEmail" to collegeEmail.trim().take(120),
-            "collegeEmailVerified" to collegeEmailVerified,
+            "realName" to cleanFullName.take(80),
+            "fullName" to cleanFullName.take(80),
+            "email" to resolvedRole.email.take(120),
+            "collegeEmail" to resolvedRole.email.take(120),
+            "collegeEmailVerified" to true,
+            "emailVerified" to true,
             "accountType" to accountType.name,
-            "collegeId" to college.id,
-            "collegeName" to college.name.take(120),
+            "collegeId" to effectiveCollegeId,
+            "collegeName" to effectiveCollegeName,
             "branch" to branch.trim().take(80),
             "department" to department.trim().take(80),
-            "semester" to semester.trim().take(30),
-            "enrollmentNumber" to enrollmentNumber.trim().take(40),
-            "facultyDesignation" to facultyDesignation.trim().take(60),
+            "semester" to cleanSemester,
+            "enrollmentNumber" to cleanEnrollment,
+            "facultyId" to cleanFacultyId,
+            "facultyDesignation" to cleanDesignation,
+            "designation" to cleanDesignation,
             "verificationStatus" to verification,
             "showRealName" to false,
             "bio" to "",
+            "avatarBase64" to avatarBase64,
+            "profilePicture" to profilePictureUrl,
+            "profilePictureStoragePath" to profilePictureStoragePath,
             "onlineVisibility" to OnlineVisibility.EVERYONE.name,
             "readReceiptsEnabled" to true,
             "profileVisibility" to ProfileVisibility.CAMPUS.name,
@@ -270,7 +331,7 @@ class CampusRepository(
             "notifyConnections" to true,
             "notifyAnnouncements" to true,
             "notifyPreviews" to true,
-            "role" to "USER",
+            "role" to accountType.name,
             "accountSuspended" to false,
             "createdAt" to FieldValue.serverTimestamp(),
             "updatedAt" to FieldValue.serverTimestamp()
@@ -283,16 +344,19 @@ class CampusRepository(
             "visibleName" to "",
             "showRealName" to false,
             "accountType" to accountType.name,
-            "collegeId" to college.id,
-            "collegeName" to college.name.take(120),
+            "collegeId" to effectiveCollegeId,
+            "collegeName" to effectiveCollegeName,
             "branch" to branch.trim().take(80),
             "department" to department.trim().take(80),
-            "semester" to semester.trim().take(30),
-            "facultyDesignation" to facultyDesignation.trim().take(60),
+            "semester" to cleanSemester,
+            "facultyDesignation" to cleanDesignation,
+            "designation" to cleanDesignation,
             "enrollmentLookupHash" to enrollmentHash,
             "emailLookupHash" to emailHash,
             "verificationStatus" to verification,
             "bio" to "",
+            "avatarBase64" to avatarBase64,
+            "profilePicture" to profilePictureUrl,
             "onlineNow" to true,
             "lastSeenAt" to FieldValue.serverTimestamp(),
             "onlineVisibility" to OnlineVisibility.EVERYONE.name,
@@ -310,10 +374,67 @@ class CampusRepository(
             "updatedAt" to FieldValue.serverTimestamp()
         )
 
+        val userRef = db.collection("users").document(uid)
+        val dirRef = db.collection("directory_profiles").document(uid)
+        val connRef = db.collection("connections").document(uid)
+        val existingUserSnap = userRef.get().await()
+        val existingDirSnap = dirRef.get().await()
+        val existingConnSnap = connRef.get().await()
+
         val batch = db.batch()
-        batch.set(db.collection("users").document(uid), userPayload)
-        batch.set(db.collection("directory_profiles").document(uid), directoryPayload)
-        batch.set(db.collection("connections").document(uid), connectionsPayload)
+        if (existingUserSnap.exists()) {
+            val userUpdates = mutableMapOf<String, Any?>(
+                "username" to cleanUsername,
+                "realName" to cleanFullName.take(80),
+                "fullName" to cleanFullName.take(80),
+                "collegeId" to effectiveCollegeId,
+                "collegeName" to effectiveCollegeName,
+                "branch" to branch.trim().take(80),
+                "department" to department.trim().take(80),
+                "semester" to cleanSemester,
+                "enrollmentNumber" to cleanEnrollment,
+                "facultyId" to cleanFacultyId,
+                "facultyDesignation" to cleanDesignation,
+                "designation" to cleanDesignation,
+                "profileCompleted" to true,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (avatarBase64 != null) userUpdates["avatarBase64"] = avatarBase64
+            if (profilePictureUrl != null) userUpdates["profilePicture"] = profilePictureUrl
+            if (profilePictureStoragePath != null) userUpdates["profilePictureStoragePath"] = profilePictureStoragePath
+            batch.update(userRef, userUpdates)
+        } else {
+            batch.set(userRef, userPayload + ("profileCompleted" to true))
+        }
+
+        if (existingDirSnap.exists()) {
+            val dirUpdates = mutableMapOf<String, Any?>(
+                "username" to cleanUsername,
+                "usernameLower" to cleanUsername.lowercase(),
+                "collegeId" to effectiveCollegeId,
+                "collegeName" to effectiveCollegeName,
+                "branch" to branch.trim().take(80),
+                "department" to department.trim().take(80),
+                "semester" to cleanSemester,
+                "facultyDesignation" to cleanDesignation,
+                "designation" to cleanDesignation,
+                "enrollmentLookupHash" to enrollmentHash,
+                "emailLookupHash" to emailHash,
+                "onlineNow" to true,
+                "lastSeenAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (avatarBase64 != null) dirUpdates["avatarBase64"] = avatarBase64
+            if (profilePictureUrl != null) dirUpdates["profilePicture"] = profilePictureUrl
+            batch.update(dirRef, dirUpdates)
+        } else {
+            batch.set(dirRef, directoryPayload)
+        }
+
+        if (!existingConnSnap.exists()) {
+            batch.set(connRef, connectionsPayload)
+        }
+
         batch.commit().await()
         registerCurrentDevice(uid)
         Result.success(Unit)

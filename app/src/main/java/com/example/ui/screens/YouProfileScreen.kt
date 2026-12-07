@@ -9,6 +9,8 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -78,6 +80,7 @@ import com.example.data.MediaUtils
 import com.example.data.OnlineVisibility
 import com.example.data.ProfileVisibility
 import com.example.data.StatusAudience
+import com.example.data.StatusPrivacyPolicy
 import com.example.data.UserAccount
 import com.example.data.safeEnumValue
 import com.example.ui.components.CampusAvatar
@@ -184,6 +187,7 @@ fun YouProfileScreen(
                             CampusAvatar(
                                 username = me.username,
                                 avatarBase64 = me.avatarBase64,
+                                profilePictureUrl = me.profilePicture,
                                 size = 66.dp,
                                 showOnlineDot = true,
                                 isFaculty = me.accountType == AccountType.FACULTY.name
@@ -233,7 +237,7 @@ fun YouProfileScreen(
                                     style = MaterialTheme.typography.titleSmall
                                 )
                                 val academicLine = if (me.accountType == AccountType.FACULTY.name) {
-                                    "${me.facultyDesignation.ifBlank { "Faculty" }} • ${me.department.ifBlank { me.branch }}"
+                                    "${me.designation.ifBlank { me.facultyDesignation }.ifBlank { "Faculty" }} • ${me.department.ifBlank { me.branch }}"
                                 } else {
                                     "${me.branch} • ${me.semester}"
                                 }
@@ -302,8 +306,8 @@ fun YouProfileScreen(
 
                 SettingsActionRow(
                     icon = Icons.Default.Key,
-                    title = "Account Recovery",
-                    subtitle = "Protected by Google Sign-In (${me.email})",
+                    title = "Account Security",
+                    subtitle = "Verified via College Email OTP (${me.collegeEmail.ifBlank { me.email }})",
                     testTag = "open_recovery_info",
                     onClick = { showLegalDialog = "RECOVERY" }
                 )
@@ -409,7 +413,7 @@ fun YouProfileScreen(
 
     showLegalDialog?.let { kind ->
         val (title, body) = when (kind) {
-            "RECOVERY" -> "Account Recovery" to "Your CampusOne identity is linked to your Google Account (${me.email}) and institutional verification email (${me.collegeEmail}). Sign in with the same Google Account on any Android device to restore your chats, groups, and campus connections."
+            "RECOVERY" -> "Account Security & Recovery" to "Your CampusOne identity is verified via one-time passcode to your institutional email (${me.collegeEmail.ifBlank { me.email }}). Verify this same college email on any Android device to restore your chats, groups, and campus connections."
             "PRIVACY" -> "CampusOne Privacy Policy" to "CampusOne defaults to @username visibility. Your real name is hidden unless you toggle 'Show Real Name' in Edit Profile. Student enrollment numbers are hashed with SHA-256 for exact-match directory lookup and are never exposed on public profiles. Direct messages, statuses, and group membership are enforced via zero-trust Firestore security rules."
             else -> "CampusOne Terms of Service" to "CampusOne is exclusively for verified college students and faculty. Harassment, impersonation, spam, or posting unauthorized official announcements is prohibited and subject to moderation review and account suspension."
         }
@@ -528,6 +532,7 @@ private fun EditProfileDialog(
                     CampusAvatar(
                         username = username,
                         avatarBase64 = avatarBase64,
+                        profilePictureUrl = if (avatarBase64 == null) me.profilePicture else null,
                         size = 56.dp,
                         isFaculty = me.accountType == AccountType.FACULTY.name
                     )
@@ -601,6 +606,7 @@ private fun EditProfileDialog(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PrivacyAndBlockedDialog(
     me: UserAccount,
@@ -613,7 +619,7 @@ private fun PrivacyAndBlockedDialog(
     var readReceipts by remember { mutableStateOf(me.readReceiptsEnabled) }
     var profileVis by remember { mutableStateOf(safeEnumValue(me.profileVisibility, ProfileVisibility.CAMPUS)) }
     var connPrivacy by remember { mutableStateOf(safeEnumValue(me.connectionPrivacy, ConnectionPrivacy.EVERYONE)) }
-    var statusAud by remember { mutableStateOf(safeEnumValue(me.statusPrivacy, StatusAudience.CONNECTIONS_AND_BRANCH)) }
+    var statusAud by remember { mutableStateOf(StatusPrivacyPolicy.defaultCreateAudience(me)) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -657,12 +663,22 @@ private fun PrivacyAndBlockedDialog(
                 }
 
                 Text("Default Status Audience", style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(
-                        StatusAudience.CONNECTIONS to "Connections",
-                        StatusAudience.BRANCH to "Branch",
-                        StatusAudience.CONNECTIONS_AND_BRANCH to "Both"
-                    ).forEach { (aud, label) ->
+                val allowedDefaultAudiences = if (StatusPrivacyPolicy.canPublishCentralStatus(me)) {
+                    StatusPrivacyPolicy.allowedCreateAudiences(me)
+                } else {
+                    listOf(StatusAudience.CONNECTIONS, StatusAudience.CONNECTIONS_AND_BRANCH)
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    allowedDefaultAudiences.forEach { aud ->
+                        val label = when (aud) {
+                            StatusAudience.CONNECTIONS -> "Connections"
+                            StatusAudience.CONNECTIONS_AND_BRANCH -> "Connections + Branch"
+                            StatusAudience.CENTRAL -> "Central Status"
+                            StatusAudience.BRANCH -> "Branch"
+                        }
                         FilterChip(
                             selected = statusAud == aud,
                             onClick = { statusAud = aud },

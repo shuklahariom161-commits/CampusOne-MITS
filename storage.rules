@@ -1,0 +1,145 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isSignedIn() {
+      return request.auth != null && request.auth.uid != null;
+    }
+
+    function isConversationParticipant(conversationId) {
+      let parts = conversationId.split('_');
+      return parts.size() == 3 &&
+             parts[0] == 'dm' &&
+             (parts[1] == request.auth.uid || parts[2] == request.auth.uid);
+    }
+
+    function isAllowedChatContentType(ct) {
+      return ct != null && (
+        ct.matches('^image/(jpeg|jpg|png|webp)$') ||
+        ct == 'application/pdf' ||
+        ct == 'application/msword' ||
+        ct == 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
+        ct == 'application/vnd.ms-excel' ||
+        ct == 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' ||
+        ct == 'application/vnd.ms-powerpoint' ||
+        ct == 'application/vnd.openxmlformats-officedocument.presentationml.presentation' ||
+        ct == 'text/plain' ||
+        ct == 'text/csv' ||
+        ct == 'application/csv' ||
+        ct == 'application/zip' ||
+        ct == 'application/x-zip-compressed' ||
+        ct == 'application/octet-stream'
+      );
+    }
+
+    function isAllowedExtension(fileName) {
+      return fileName.matches('(?i)^.+\\.(jpg|jpeg|png|webp|pdf|doc|docx|xls|xlsx|ppt|pptx|txt|csv|zip)$');
+    }
+
+    // 1:1 Private Chat Attachments: strict participant isolation
+    match /chat_files/{conversationId}/{messageId}/{fileName} {
+      allow get: if isSignedIn() && isConversationParticipant(conversationId);
+      allow list: if false;
+      allow create, update: if isSignedIn() &&
+                               isConversationParticipant(conversationId) &&
+                               request.resource.size > 0 &&
+                               request.resource.size <= 25 * 1024 * 1024 &&
+                               request.resource.metadata != null &&
+                               request.resource.metadata['senderUid'] == request.auth.uid &&
+                               request.resource.metadata['conversationId'] == conversationId &&
+                               (isAllowedChatContentType(request.resource.contentType) || isAllowedExtension(fileName));
+      allow delete: if isSignedIn() &&
+                       isConversationParticipant(conversationId) &&
+                       (resource == null || (resource.metadata != null && resource.metadata['senderUid'] == request.auth.uid));
+    }
+
+    // Campus Group Attachments: authenticated campus group uploads (scoped by unguessable messageId & groupId)
+    match /group_files/{groupId}/{messageId}/{fileName} {
+      allow get: if isSignedIn() &&
+                    (
+                      !firestore.exists(/databases/ai-studio-android-campuson-786955c1-2921-490a-b909-82c8725b6f66/documents/groups/$(groupId)) ||
+                      request.auth.uid in firestore.get(/databases/ai-studio-android-campuson-786955c1-2921-490a-b909-82c8725b6f66/documents/groups/$(groupId)).data.memberUids
+                    );
+      allow list: if false;
+      allow create, update: if isSignedIn() &&
+                               request.resource.size > 0 &&
+                               request.resource.size <= 25 * 1024 * 1024 &&
+                               request.resource.metadata != null &&
+                               request.resource.metadata['senderUid'] == request.auth.uid &&
+                               request.resource.metadata['groupId'] == groupId &&
+                               (isAllowedChatContentType(request.resource.contentType) || isAllowedExtension(fileName)) &&
+                               (
+                                 !firestore.exists(/databases/ai-studio-android-campuson-786955c1-2921-490a-b909-82c8725b6f66/documents/groups/$(groupId)) ||
+                                 request.auth.uid in firestore.get(/databases/ai-studio-android-campuson-786955c1-2921-490a-b909-82c8725b6f66/documents/groups/$(groupId)).data.memberUids
+                               );
+      allow delete: if isSignedIn() &&
+                       resource != null &&
+                       resource.metadata != null &&
+                       resource.metadata['senderUid'] == request.auth.uid;
+    }
+
+    function isGroupDocPresent(groupId) {
+      return firestore.exists(/databases/ai-studio-android-campuson-786955c1-2921-490a-b909-82c8725b6f66/documents/groups/$(groupId));
+    }
+
+    function groupDocData(groupId) {
+      return firestore.get(/databases/ai-studio-android-campuson-786955c1-2921-490a-b909-82c8725b6f66/documents/groups/$(groupId)).data;
+    }
+
+    function canManageGroupAvatar(groupId) {
+      return isGroupDocPresent(groupId) && (
+        request.auth.uid in groupDocData(groupId).adminUids ||
+        request.auth.uid == groupDocData(groupId).creatorUid ||
+        (
+          groupDocData(groupId).get('allowMembersEditInfo', false) == true &&
+          request.auth.uid in groupDocData(groupId).memberUids
+        )
+      );
+    }
+
+    // Group Profile Pictures (DP): only group admins (or members if admin enabled allowMembersEditInfo) can upload/replace/delete
+    match /group_avatars/{groupId}/{fileName} {
+      allow get: if isSignedIn() &&
+                    isGroupDocPresent(groupId) &&
+                    (
+                      groupDocData(groupId).privacy == 'PUBLIC' ||
+                      request.auth.uid in groupDocData(groupId).memberUids ||
+                      request.auth.uid in groupDocData(groupId).get('pendingRequestUids', []) ||
+                      request.auth.uid in groupDocData(groupId).get('invitedUids', [])
+                    );
+      allow list: if false;
+      allow create, update: if isSignedIn() &&
+                               canManageGroupAvatar(groupId) &&
+                               request.resource.size > 0 &&
+                               request.resource.size <= 5 * 1024 * 1024 &&
+                               request.resource.contentType != null &&
+                               request.resource.contentType.matches('^image/(jpeg|jpg|png|webp)$') &&
+                               request.resource.metadata != null &&
+                               request.resource.metadata['uploadedByUid'] == request.auth.uid &&
+                               request.resource.metadata['groupId'] == groupId;
+      allow delete: if isSignedIn() && (
+                       canManageGroupAvatar(groupId) ||
+                       (resource != null && resource.metadata != null && resource.metadata['uploadedByUid'] == request.auth.uid)
+                     );
+    }
+
+    // User Profile Pictures (DP): owners can upload/replace/delete their own DP; signed-in campus users can view
+    match /profile_pictures/{userId}/{fileName} {
+      allow get: if isSignedIn();
+      allow list: if false;
+      allow create, update: if isSignedIn() &&
+                               request.auth.uid == userId &&
+                               request.resource.size > 0 &&
+                               request.resource.size <= 5 * 1024 * 1024 &&
+                               request.resource.contentType != null &&
+                               request.resource.contentType.matches('^image/(jpeg|jpg|png|webp)$') &&
+                               request.resource.metadata != null &&
+                               request.resource.metadata['uploadedByUid'] == request.auth.uid;
+      allow delete: if isSignedIn() && request.auth.uid == userId;
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

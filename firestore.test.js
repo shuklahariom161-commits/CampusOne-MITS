@@ -20,23 +20,46 @@ function tsPast(ms = 2000) {
   return new Date(Date.now() - ms);
 }
 
+function domainEmailFor(username, accountType = "STUDENT") {
+  return accountType === "FACULTY"
+    ? `${username}@mitsgwalior.in`
+    : `${username}@mitsgwl.ac.in`;
+}
+
+function authClaimsFor(username, accountType = "STUDENT") {
+  const email = domainEmailFor(username, accountType);
+  return {
+    email,
+    email_verified: true,
+    collegeEmail: email,
+    collegeEmailVerified: true,
+    domainRole: accountType,
+    collegeId: "mits_gwalior",
+  };
+}
+
 function validUserPayload(uid, username, accountType = "STUDENT") {
   const t = tsPast(5000);
+  const collegeEmail = domainEmailFor(username, accountType);
   return {
     userId: uid,
     username,
     realName: "Alice Verma",
-    email: `${username}@gmail.com`,
-    collegeEmail: `${username}@mitsgwalior.in`,
+    fullName: "Alice Verma",
+    email: collegeEmail,
+    collegeEmail,
     collegeEmailVerified: true,
+    emailVerified: true,
     accountType,
     collegeId: "mits_gwalior",
     collegeName: "Madhav Institute of Technology and Science",
     branch: "Computer Science",
     department: "CSE",
-    semester: "Sem 6",
+    semester: accountType === "STUDENT" ? "Sem 6" : "",
     enrollmentNumber: accountType === "STUDENT" ? "0901CS231042" : "",
+    facultyId: accountType === "FACULTY" ? "FAC-1042" : "",
     facultyDesignation: accountType === "FACULTY" ? "Assistant Professor" : "",
+    designation: accountType === "FACULTY" ? "Assistant Professor" : "",
     verificationStatus: "VERIFIED",
     showRealName: false,
     bio: "Building cool systems",
@@ -51,7 +74,7 @@ function validUserPayload(uid, username, accountType = "STUDENT") {
     notifyConnections: true,
     notifyAnnouncements: true,
     notifyPreviews: true,
-    role: "USER",
+    role: accountType,
     accountSuspended: false,
     createdAt: t,
     updatedAt: t,
@@ -127,8 +150,8 @@ test("Unauthenticated users cannot read or write any CampusOne collection", asyn
 });
 
 test("User registration prevents self-escalation to ADMIN or ADMIN_VERIFIED and isolates PII", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, authClaimsFor("alice_cs", "STUDENT")).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID, authClaimsFor("bob_it", "STUDENT")).firestore();
 
   // Self-granting ADMIN fails
   const adminAttempt = validUserPayload(ALICE_UID, "alice_cs");
@@ -164,9 +187,9 @@ test("User registration prevents self-escalation to ADMIN or ADMIN_VERIFIED and 
 });
 
 test("Connection requests enforce participant checks, atomic mutual accept, and chat gating", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
-  const facultyDb = testEnv.authenticatedContext(FACULTY_UID).firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, authClaimsFor("alice_cs", "STUDENT")).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID, authClaimsFor("bob_it", "STUDENT")).firestore();
+  const facultyDb = testEnv.authenticatedContext(FACULTY_UID, authClaimsFor("prof_sharma", "FACULTY")).firestore();
   const t = tsPast(3000);
   const reqId = deterministicPairId("conn", ALICE_UID, BOB_UID);
 
@@ -408,11 +431,11 @@ test("Connection requests enforce participant checks, atomic mutual accept, and 
 });
 
 test("Ignore workflow, college isolation, privacy rules, and blocking prevent unauthorized connections", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const facultyDb = testEnv.authenticatedContext(FACULTY_UID).firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, authClaimsFor("alice_cs", "STUDENT")).firestore();
+  const facultyDb = testEnv.authenticatedContext(FACULTY_UID, authClaimsFor("prof_sharma", "FACULTY")).firestore();
   const outsiderUid = "outsider_other_college";
-  const outsiderDb = testEnv.authenticatedContext(outsiderUid).firestore();
-  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const outsiderDb = testEnv.authenticatedContext(outsiderUid, authClaimsFor("other_college", "STUDENT")).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID, authClaimsFor("bob_private", "STUDENT")).firestore();
   const t = tsPast(3000);
 
   await assertSucceeds(aliceDb.collection("directory_profiles").doc(ALICE_UID).set(validDirectoryPayload(ALICE_UID, "alice_cs")));
@@ -534,9 +557,9 @@ test("Ignore workflow, college isolation, privacy rules, and blocking prevent un
 });
 
 test("Statuses enforce official announcement role and groups restrict messages to members", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
-  const facultyDb = testEnv.authenticatedContext(FACULTY_UID).firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, authClaimsFor("alice_cs", "STUDENT")).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID, authClaimsFor("bob_it", "STUDENT")).firestore();
+  const facultyDb = testEnv.authenticatedContext(FACULTY_UID, authClaimsFor("prof_sharma", "FACULTY")).firestore();
   const t = tsPast(4000);
   const exp = new Date(Date.now() + 86400000);
 
@@ -719,32 +742,35 @@ test("Admin bootstrapping allows verified admin email to manage colleges and aud
 });
 
 test("WhatsApp-style Status enforces unique views, single active reactions, owner analytics privacy, branch filtering, blocking, and expiry", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
-  const facultyDb = testEnv.authenticatedContext(FACULTY_UID).firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, authClaimsFor("alice_cs", "STUDENT")).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID, authClaimsFor("bob_cs", "STUDENT")).firestore();
+  const facultyDb = testEnv.authenticatedContext(FACULTY_UID, authClaimsFor("prof_sharma", "FACULTY")).firestore();
   const charlieItUid = "charlie_it_4";
-  const charlieDb = testEnv.authenticatedContext(charlieItUid).firestore();
+  const charlieDb = testEnv.authenticatedContext(charlieItUid, authClaimsFor("charlie_it", "STUDENT")).firestore();
   const outsiderUid = "outsider_other_5";
-  const outsiderDb = testEnv.authenticatedContext(outsiderUid).firestore();
+  const outsiderDb = testEnv.authenticatedContext(outsiderUid, authClaimsFor("outsider_cpi", "STUDENT")).firestore();
   const t = tsPast(4000);
   const exp = new Date(Date.now() + 86400000);
 
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).set(validUserPayload(ALICE_UID, "alice_cs")));
+  await assertSucceeds(bobDb.collection("users").doc(BOB_UID).set(validUserPayload(BOB_UID, "bob_cs")));
+  await assertSucceeds(facultyDb.collection("users").doc(FACULTY_UID).set(validUserPayload(FACULTY_UID, "prof_sharma", "FACULTY")));
   await assertSucceeds(aliceDb.collection("directory_profiles").doc(ALICE_UID).set(validDirectoryPayload(ALICE_UID, "alice_cs")));
   await assertSucceeds(bobDb.collection("directory_profiles").doc(BOB_UID).set(validDirectoryPayload(BOB_UID, "bob_cs", "STUDENT", { department: "CSE", branch: "Computer Science" })));
   await assertSucceeds(facultyDb.collection("directory_profiles").doc(FACULTY_UID).set(validDirectoryPayload(FACULTY_UID, "prof_sharma", "FACULTY", { department: "CSE", branch: "Computer Science" })));
   await assertSucceeds(charlieDb.collection("directory_profiles").doc(charlieItUid).set(validDirectoryPayload(charlieItUid, "charlie_it", "STUDENT", { department: "IT", branch: "Information Technology" })));
   await assertSucceeds(outsiderDb.collection("directory_profiles").doc(outsiderUid).set(validDirectoryPayload(outsiderUid, "outsider_cpi", "STUDENT", { collegeId: "campusone_partner" })));
 
-  // 1. Account A posts a CENTRAL status (non-zero initial counters MUST FAIL)
+  // 1. Faculty posts a CENTRAL status (non-zero initial counters MUST FAIL)
   await assertFails(
-    aliceDb.collection("statuses").doc("st_forged").set({
-      authorUid: ALICE_UID,
-      authorUsername: "alice_cs",
-      authorAccountType: "STUDENT",
+    facultyDb.collection("statuses").doc("st_forged").set({
+      authorUid: FACULTY_UID,
+      authorUsername: "prof_sharma",
+      authorAccountType: "FACULTY",
       collegeId: "mits_gwalior",
       branch: "Computer Science",
       audience: "CENTRAL",
-      announcementKind: "PERSONAL",
+      announcementKind: "FACULTY_PERSONAL",
       mediaType: "TEXT",
       text: "Hello campus",
       backgroundColorHex: "#1D63ED",
@@ -761,14 +787,14 @@ test("WhatsApp-style Status enforces unique views, single active reactions, owne
   );
 
   await assertSucceeds(
-    aliceDb.collection("statuses").doc("st_central").set({
-      authorUid: ALICE_UID,
-      authorUsername: "alice_cs",
-      authorAccountType: "STUDENT",
+    facultyDb.collection("statuses").doc("st_central").set({
+      authorUid: FACULTY_UID,
+      authorUsername: "prof_sharma",
+      authorAccountType: "FACULTY",
       collegeId: "mits_gwalior",
       branch: "Computer Science",
       audience: "CENTRAL",
-      announcementKind: "PERSONAL",
+      announcementKind: "FACULTY_PERSONAL",
       mediaType: "VIDEO_LINK",
       mediaUrl: "https://example.com/campus-fest.mp4",
       text: "TechFest kickoff!",
@@ -785,7 +811,7 @@ test("WhatsApp-style Status enforces unique views, single active reactions, owne
     })
   );
 
-  // 2. Account B & Account C (Faculty) view status once via transaction -> viewerCount reaches 2
+  // 2. Account A (Alice) & Account B (Bob) view status once via transaction -> viewerCount reaches 2
   const viewTxTime1 = tsPast(2000);
   await assertSucceeds(
     bobDb.runTransaction(async (tx) => {
@@ -795,7 +821,7 @@ test("WhatsApp-style Status enforces unique views, single active reactions, owne
       const stSnap = await tx.get(stRef);
       tx.set(viewRef, {
         statusId: "st_central",
-        authorUid: ALICE_UID,
+        authorUid: FACULTY_UID,
         viewerId: BOB_UID,
         viewerUsername: "bob_cs",
         viewerAccountType: "STUDENT",
@@ -818,19 +844,19 @@ test("WhatsApp-style Status enforces unique views, single active reactions, owne
     })
   );
 
-  // Account C (Faculty) views status once
+  // Account A (Alice) views status once
   await assertSucceeds(
-    facultyDb.runTransaction(async (tx) => {
-      const viewRef = facultyDb.collection("status_views").doc(`st_central_${FACULTY_UID}`);
-      const stRef = facultyDb.collection("statuses").doc("st_central");
+    aliceDb.runTransaction(async (tx) => {
+      const viewRef = aliceDb.collection("status_views").doc(`st_central_${ALICE_UID}`);
+      const stRef = aliceDb.collection("statuses").doc("st_central");
       await tx.get(viewRef);
       const stSnap = await tx.get(stRef);
       tx.set(viewRef, {
         statusId: "st_central",
-        authorUid: ALICE_UID,
-        viewerId: FACULTY_UID,
-        viewerUsername: "prof_sharma",
-        viewerAccountType: "FACULTY",
+        authorUid: FACULTY_UID,
+        viewerId: ALICE_UID,
+        viewerUsername: "alice_cs",
+        viewerAccountType: "STUDENT",
         viewerDepartment: "CSE",
         viewerBranch: "Computer Science",
         viewedAt: viewTxTime1,
@@ -842,7 +868,7 @@ test("WhatsApp-style Status enforces unique views, single active reactions, owne
     })
   );
 
-  // 3. Reactions: Bob reacts HEART -> Faculty reacts FIRE -> Bob changes to CLAP -> Bob removes CLAP
+  // 3. Reactions: Bob reacts HEART -> Alice reacts FIRE -> Bob changes to CLAP -> Bob removes CLAP
   const rTime1 = tsPast(1200);
   await assertSucceeds(
     bobDb.runTransaction(async (tx) => {
@@ -852,7 +878,7 @@ test("WhatsApp-style Status enforces unique views, single active reactions, owne
       await tx.get(stRef);
       tx.set(reactRef, {
         statusId: "st_central",
-        authorUid: ALICE_UID,
+        authorUid: FACULTY_UID,
         userId: BOB_UID,
         username: "bob_cs",
         reactionType: "HEART",
@@ -870,19 +896,19 @@ test("WhatsApp-style Status enforces unique views, single active reactions, owne
     })
   );
 
-  // Faculty reacts FIRE
+  // Alice reacts FIRE
   const rTime2 = tsPast(1000);
   await assertSucceeds(
-    facultyDb.runTransaction(async (tx) => {
-      const reactRef = facultyDb.collection("status_reactions").doc(`st_central_${FACULTY_UID}`);
-      const stRef = facultyDb.collection("statuses").doc("st_central");
+    aliceDb.runTransaction(async (tx) => {
+      const reactRef = aliceDb.collection("status_reactions").doc(`st_central_${ALICE_UID}`);
+      const stRef = aliceDb.collection("statuses").doc("st_central");
       await tx.get(reactRef);
       const stSnap = await tx.get(stRef);
       tx.set(reactRef, {
         statusId: "st_central",
-        authorUid: ALICE_UID,
-        userId: FACULTY_UID,
-        username: "prof_sharma",
+        authorUid: FACULTY_UID,
+        userId: ALICE_UID,
+        username: "alice_cs",
         reactionType: "FIRE",
         createdAt: rTime2,
         updatedAt: rTime2,
@@ -939,18 +965,18 @@ test("WhatsApp-style Status enforces unique views, single active reactions, owne
   );
 
   // 4. Owner-only viewer list & reaction analytics privacy
-  const ownerViews = await assertSucceeds(aliceDb.collection("status_views").where("authorUid", "==", ALICE_UID).get());
+  const ownerViews = await assertSucceeds(facultyDb.collection("status_views").where("authorUid", "==", FACULTY_UID).get());
   if (ownerViews.size !== 2) throw new Error(`Expected 2 unique viewers, got ${ownerViews.size}`);
-  const ownerReacts = await assertSucceeds(aliceDb.collection("status_reactions").where("authorUid", "==", ALICE_UID).get());
+  const ownerReacts = await assertSucceeds(facultyDb.collection("status_reactions").where("authorUid", "==", FACULTY_UID).get());
   if (ownerReacts.size !== 1) throw new Error(`Expected 1 active reaction, got ${ownerReacts.size}`);
 
-  // Non-owner Bob CANNOT inspect Alice's viewer list or other users' reactions
-  await assertFails(bobDb.collection("status_views").where("authorUid", "==", ALICE_UID).get());
-  await assertFails(bobDb.collection("status_views").doc(`st_central_${FACULTY_UID}`).get());
-  await assertFails(bobDb.collection("status_reactions").where("authorUid", "==", ALICE_UID).get());
-  await assertFails(bobDb.collection("status_reactions").doc(`st_central_${FACULTY_UID}`).get());
+  // Non-owner Bob CANNOT inspect Faculty's viewer list or other users' reactions
+  await assertFails(bobDb.collection("status_views").where("authorUid", "==", FACULTY_UID).get());
+  await assertFails(bobDb.collection("status_views").doc(`st_central_${ALICE_UID}`).get());
+  await assertFails(bobDb.collection("status_reactions").where("authorUid", "==", FACULTY_UID).get());
+  await assertFails(bobDb.collection("status_reactions").doc(`st_central_${ALICE_UID}`).get());
 
-  // Wrong-college outsider cannot view/get Alice's status
+  // Wrong-college outsider cannot view/get Faculty's central status
   await assertFails(outsiderDb.collection("statuses").doc("st_central").get());
 
   // 5. Branch privacy: BRANCH status only accessible to same-branch students
@@ -983,6 +1009,16 @@ test("WhatsApp-style Status enforces unique views, single active reactions, owne
 
   // 6. Blocking hides status from blocked user and expired status cannot be viewed/reacted to
   await assertSucceeds(
+    facultyDb.collection("users").doc(FACULTY_UID).collection("blocked_users").doc(BOB_UID).set({
+      userId: FACULTY_UID,
+      blockedUid: BOB_UID,
+      blockedUsername: "bob_cs",
+      reason: "Test block",
+      createdAt: tsPast(500),
+    })
+  );
+  await assertFails(bobDb.collection("statuses").doc("st_central").get());
+  await assertSucceeds(
     aliceDb.collection("users").doc(ALICE_UID).collection("blocked_users").doc(BOB_UID).set({
       userId: ALICE_UID,
       blockedUid: BOB_UID,
@@ -991,18 +1027,17 @@ test("WhatsApp-style Status enforces unique views, single active reactions, owne
       createdAt: tsPast(500),
     })
   );
-  await assertFails(bobDb.collection("statuses").doc("st_central").get());
   await assertFails(bobDb.collection("statuses").doc("st_branch").get());
 
   await assertSucceeds(
-    aliceDb.collection("statuses").doc("st_expired").set({
-      authorUid: ALICE_UID,
-      authorUsername: "alice_cs",
-      authorAccountType: "STUDENT",
+    facultyDb.collection("statuses").doc("st_expired").set({
+      authorUid: FACULTY_UID,
+      authorUsername: "prof_sharma",
+      authorAccountType: "FACULTY",
       collegeId: "mits_gwalior",
       branch: "Computer Science",
       audience: "CENTRAL",
-      announcementKind: "PERSONAL",
+      announcementKind: "FACULTY_PERSONAL",
       mediaType: "TEXT",
       text: "Old expired story",
       backgroundColorHex: "#0B2545",
@@ -1017,13 +1052,13 @@ test("WhatsApp-style Status enforces unique views, single active reactions, owne
       updatedAt: t,
     })
   );
-  await assertFails(facultyDb.collection("statuses").doc("st_expired").get());
+  await assertFails(aliceDb.collection("statuses").doc("st_expired").get());
 });
 
 test("WhatsApp-style 1:1 Chat supports real-time messaging, image/document sharing, delivered/read receipts, presence, pin/archive/mute, delete, and blocking", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email: "alice@mitsgwl.ac.in", email_verified: true }).firestore();
-  const bobDb = testEnv.authenticatedContext(BOB_UID, { email: "bob@mitsgwl.ac.in", email_verified: true }).firestore();
-  const outsiderDb = testEnv.authenticatedContext(FACULTY_UID, { email: "prof@mitsgwl.ac.in", email_verified: true }).firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, authClaimsFor("alice_cs", "STUDENT")).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID, authClaimsFor("bob_it", "STUDENT")).firestore();
+  const outsiderDb = testEnv.authenticatedContext(FACULTY_UID, authClaimsFor("prof_sharma", "FACULTY")).firestore();
   const t = tsPast(5000);
   const reqId = deterministicPairId("conn", ALICE_UID, BOB_UID);
   const convId = deterministicPairId("dm", ALICE_UID, BOB_UID);
@@ -1310,4 +1345,938 @@ test("WhatsApp-style 1:1 Chat supports real-time messaging, image/document shari
     })
   );
 });
+
+test("Status reactions work across CONNECTIONS, CONNECTIONS_AND_BRANCH, connections doc fallback, and recover drifted counts while blocking unauthorized writes", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, authClaimsFor("alice_cs", "STUDENT")).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID, authClaimsFor("bob_it", "STUDENT")).firestore();
+  const facultyDb = testEnv.authenticatedContext(FACULTY_UID, authClaimsFor("prof_sharma", "FACULTY")).firestore();
+  const t = tsPast(5000);
+  const exp = new Date(Date.now() + 86400000);
+
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).set(validUserPayload(ALICE_UID, "alice_cs", "STUDENT")));
+  await assertSucceeds(bobDb.collection("users").doc(BOB_UID).set(validUserPayload(BOB_UID, "bob_it", "STUDENT")));
+  await assertSucceeds(facultyDb.collection("users").doc(FACULTY_UID).set(validUserPayload(FACULTY_UID, "prof_sharma", "FACULTY")));
+  await assertSucceeds(aliceDb.collection("directory_profiles").doc(ALICE_UID).set(validDirectoryPayload(ALICE_UID, "alice_cs", "STUDENT", { branch: "Computer Science" })));
+  await assertSucceeds(bobDb.collection("directory_profiles").doc(BOB_UID).set(validDirectoryPayload(BOB_UID, "bob_it", "STUDENT", { branch: "Information Technology", department: "IT" })));
+  await assertSucceeds(facultyDb.collection("directory_profiles").doc(FACULTY_UID).set(validDirectoryPayload(FACULTY_UID, "prof_sharma", "FACULTY", { branch: "Mechanical Engineering", department: "ME" })));
+
+  // Seed connection via accepted request + connections/{uid} doc (cross-branch connection between Alice and Bob)
+  const reqId = deterministicPairId("conn", ALICE_UID, BOB_UID);
+  await assertSucceeds(
+    aliceDb.collection("connection_requests").doc(reqId).set({
+      fromUid: ALICE_UID,
+      fromUsername: "alice_cs",
+      fromAccountType: "STUDENT",
+      fromDepartment: "CSE",
+      fromBranch: "Computer Science",
+      toUid: BOB_UID,
+      toUsername: "bob_it",
+      toAccountType: "STUDENT",
+      toDepartment: "IT",
+      toBranch: "Information Technology",
+      collegeId: "mits_gwalior",
+      participantUids: [ALICE_UID, BOB_UID].sort(),
+      status: "PENDING",
+      createdAt: t,
+      updatedAt: t,
+    })
+  );
+  const txTime = tsPast(3000);
+  await assertSucceeds(
+    bobDb.runTransaction(async (tx) => {
+      const reqRef = bobDb.collection("connection_requests").doc(reqId);
+      const bobConnRef = bobDb.collection("connections").doc(BOB_UID);
+      const aliceConnRef = bobDb.collection("connections").doc(ALICE_UID);
+      await tx.get(reqRef);
+      await tx.get(bobConnRef);
+      await tx.get(aliceConnRef);
+      tx.update(reqRef, { status: "ACCEPTED", updatedAt: txTime });
+      tx.set(bobConnRef, { userId: BOB_UID, connectedUserIds: [ALICE_UID], updatedAt: txTime });
+      tx.set(aliceConnRef, { userId: ALICE_UID, connectedUserIds: [BOB_UID], updatedAt: txTime });
+    })
+  );
+
+  // Also test fallback when connections/{facultyUid} has Alice connected even without a connection_requests doc
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const adminFs = ctx.firestore();
+    await adminFs.collection("connections").doc(FACULTY_UID).set({
+      userId: FACULTY_UID,
+      connectedUserIds: [ALICE_UID],
+      updatedAt: txTime,
+    });
+    // Legacy/drifted status doc with missing per-emoji counts and non-zero reactionCount
+    await adminFs.collection("statuses").doc("st_legacy_drift").set({
+      authorUid: ALICE_UID,
+      authorUsername: "alice_cs",
+      authorAccountType: "STUDENT",
+      collegeId: "mits_gwalior",
+      branch: "Computer Science",
+      audience: "CONNECTIONS_AND_BRANCH",
+      announcementKind: "PERSONAL",
+      mediaType: "TEXT",
+      text: "Drifted legacy status",
+      backgroundColorHex: "#1D63ED",
+      viewerCount: 0,
+      reactionCount: 2,
+      expiresAt: exp,
+      createdAt: t,
+      updatedAt: t,
+    });
+  });
+
+  // Alice creates a CONNECTIONS_AND_BRANCH status (default audience in app)
+  await assertSucceeds(
+    aliceDb.collection("statuses").doc("st_conn_branch").set({
+      authorUid: ALICE_UID,
+      authorUsername: "alice_cs",
+      authorAccountType: "STUDENT",
+      collegeId: "mits_gwalior",
+      branch: "Computer Science",
+      audience: "CONNECTIONS_AND_BRANCH",
+      announcementKind: "PERSONAL",
+      mediaType: "TEXT",
+      text: "Lab notes shared!",
+      backgroundColorHex: "#1D63ED",
+      viewerCount: 0,
+      reactionCount: 0,
+      clapCount: 0,
+      fireCount: 0,
+      heartCount: 0,
+      graduationCount: 0,
+      expiresAt: exp,
+      createdAt: t,
+      updatedAt: t,
+    })
+  );
+
+  // Connected cross-branch user Bob reacts GRADUATION -> updates reaction -> deletes reaction
+  const r1 = tsPast(1500);
+  await assertSucceeds(
+    bobDb.runTransaction(async (tx) => {
+      const reactRef = bobDb.collection("status_reactions").doc(`st_conn_branch_${BOB_UID}`);
+      const stRef = bobDb.collection("statuses").doc("st_conn_branch");
+      await tx.get(reactRef);
+      await tx.get(stRef);
+      tx.set(reactRef, {
+        statusId: "st_conn_branch",
+        authorUid: ALICE_UID,
+        userId: BOB_UID,
+        username: "bob_it",
+        reactionType: "GRADUATION",
+        createdAt: r1,
+        updatedAt: r1,
+      });
+      tx.update(stRef, {
+        reactionCount: 1,
+        clapCount: 0,
+        fireCount: 0,
+        heartCount: 0,
+        graduationCount: 1,
+        updatedAt: r1,
+      });
+    })
+  );
+
+  // Faculty connected via connections/{uid} fallback reacts HEART to CONNECTIONS_AND_BRANCH status
+  const r2 = tsPast(1200);
+  await assertSucceeds(
+    facultyDb.runTransaction(async (tx) => {
+      const reactRef = facultyDb.collection("status_reactions").doc(`st_conn_branch_${FACULTY_UID}`);
+      const stRef = facultyDb.collection("statuses").doc("st_conn_branch");
+      await tx.get(reactRef);
+      const stSnap = await tx.get(stRef);
+      tx.set(reactRef, {
+        statusId: "st_conn_branch",
+        authorUid: ALICE_UID,
+        userId: FACULTY_UID,
+        username: "prof_sharma",
+        reactionType: "HEART",
+        createdAt: r2,
+        updatedAt: r2,
+      });
+      tx.update(stRef, {
+        reactionCount: stSnap.data().reactionCount + 1,
+        clapCount: 0,
+        fireCount: 0,
+        heartCount: 1,
+        graduationCount: stSnap.data().graduationCount,
+        updatedAt: r2,
+      });
+    })
+  );
+
+  // Bob reacts to drifted/legacy status doc and cleanly reconciles counts to balanced sum
+  const r3 = tsPast(1000);
+  await assertSucceeds(
+    bobDb.runTransaction(async (tx) => {
+      const reactRef = bobDb.collection("status_reactions").doc(`st_legacy_drift_${BOB_UID}`);
+      const stRef = bobDb.collection("statuses").doc("st_legacy_drift");
+      await tx.get(reactRef);
+      await tx.get(stRef);
+      tx.set(reactRef, {
+        statusId: "st_legacy_drift",
+        authorUid: ALICE_UID,
+        userId: BOB_UID,
+        username: "bob_it",
+        reactionType: "FIRE",
+        createdAt: r3,
+        updatedAt: r3,
+      });
+      tx.update(stRef, {
+        reactionCount: 1,
+        clapCount: 0,
+        fireCount: 1,
+        heartCount: 0,
+        graduationCount: 0,
+        updatedAt: r3,
+      });
+    })
+  );
+
+  // Unconnected stranger CANNOT react to CONNECTIONS_AND_BRANCH status from different branch
+  const strangerUid = "stranger_me_9";
+  const strangerDb = testEnv.authenticatedContext(strangerUid, authClaimsFor("stranger_me", "STUDENT")).firestore();
+  await assertSucceeds(
+    strangerDb.collection("directory_profiles").doc(strangerUid).set(
+      validDirectoryPayload(strangerUid, "stranger_me", "STUDENT", { branch: "Mechanical Engineering", department: "ME" })
+    )
+  );
+  await assertFails(
+    strangerDb.runTransaction(async (tx) => {
+      const reactRef = strangerDb.collection("status_reactions").doc(`st_conn_branch_${strangerUid}`);
+      const stRef = strangerDb.collection("statuses").doc("st_conn_branch");
+      await tx.get(reactRef);
+      await tx.get(stRef);
+      tx.set(reactRef, {
+        statusId: "st_conn_branch",
+        authorUid: ALICE_UID,
+        userId: strangerUid,
+        username: "stranger_me",
+        reactionType: "CLAP",
+        createdAt: r3,
+        updatedAt: r3,
+      });
+      tx.update(stRef, {
+        reactionCount: 3,
+        clapCount: 1,
+        fireCount: 0,
+        heartCount: 1,
+        graduationCount: 1,
+        updatedAt: r3,
+      });
+    })
+  );
+
+  // Owner Alice CANNOT react to her own status
+  await assertFails(
+    aliceDb.collection("status_reactions").doc(`st_conn_branch_${ALICE_UID}`).set({
+      statusId: "st_conn_branch",
+      authorUid: ALICE_UID,
+      userId: ALICE_UID,
+      username: "alice_cs",
+      reactionType: "HEART",
+      createdAt: r3,
+      updatedAt: r3,
+    })
+  );
+});
+
+test("1:1 DM and Group file-sharing attachments validate Storage URLs, MIME types, sizes, participant access, and delete cleanup", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, authClaimsFor("alice_cs", "STUDENT")).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID, authClaimsFor("bob_it", "STUDENT")).firestore();
+  const facultyDb = testEnv.authenticatedContext(FACULTY_UID, authClaimsFor("prof_sharma", "FACULTY")).firestore();
+  const t = tsPast(5000);
+
+  await assertSucceeds(aliceDb.collection("directory_profiles").doc(ALICE_UID).set(validDirectoryPayload(ALICE_UID, "alice_cs")));
+  await assertSucceeds(bobDb.collection("directory_profiles").doc(BOB_UID).set(validDirectoryPayload(BOB_UID, "bob_it")));
+  await assertSucceeds(facultyDb.collection("directory_profiles").doc(FACULTY_UID).set(validDirectoryPayload(FACULTY_UID, "prof_sharma", "FACULTY")));
+
+  // Connect Alice and Bob
+  const reqId = deterministicPairId("conn", ALICE_UID, BOB_UID);
+  await assertSucceeds(
+    aliceDb.collection("connection_requests").doc(reqId).set({
+      fromUid: ALICE_UID,
+      fromUsername: "alice_cs",
+      fromAccountType: "STUDENT",
+      fromDepartment: "CSE",
+      fromBranch: "Computer Science",
+      toUid: BOB_UID,
+      toUsername: "bob_it",
+      toAccountType: "STUDENT",
+      toDepartment: "CSE",
+      toBranch: "Computer Science",
+      collegeId: "mits_gwalior",
+      participantUids: [ALICE_UID, BOB_UID].sort(),
+      status: "PENDING",
+      createdAt: t,
+      updatedAt: t,
+    })
+  );
+  const txTime = tsPast(3000);
+  await assertSucceeds(
+    bobDb.runTransaction(async (tx) => {
+      const reqRef = bobDb.collection("connection_requests").doc(reqId);
+      const aliceConnRef = bobDb.collection("connections").doc(ALICE_UID);
+      const bobConnRef = bobDb.collection("connections").doc(BOB_UID);
+      await tx.get(reqRef);
+      await tx.get(aliceConnRef);
+      await tx.get(bobConnRef);
+      tx.update(reqRef, { status: "ACCEPTED", updatedAt: txTime });
+      tx.set(aliceConnRef, { userId: ALICE_UID, connectedUserIds: [BOB_UID], updatedAt: txTime });
+      tx.set(bobConnRef, { userId: BOB_UID, connectedUserIds: [ALICE_UID], updatedAt: txTime });
+    })
+  );
+
+  // Open DM conversation
+  const convId = deterministicPairId("dm", ALICE_UID, BOB_UID);
+  await assertSucceeds(
+    aliceDb.collection("conversations").doc(convId).set({
+      participantUids: [ALICE_UID, BOB_UID].sort(),
+      participantNames: { [ALICE_UID]: "alice_cs", [BOB_UID]: "bob_it" },
+      participantTypes: { [ALICE_UID]: "STUDENT", [BOB_UID]: "STUDENT" },
+      collegeId: "mits_gwalior",
+      lastMessageText: "",
+      lastMessageSenderUid: ALICE_UID,
+      lastMessageType: "TEXT",
+      pinnedBy: [],
+      archivedBy: [],
+      mutedBy: [],
+      deletedBy: [],
+      typingUids: [],
+      unreadCounts: { [ALICE_UID]: 0, [BOB_UID]: 0 },
+      createdAt: txTime,
+      updatedAt: txTime,
+    })
+  );
+
+  // Alice sends a PDF attachment via Firebase Storage metadata
+  const mTime = tsPast(2000);
+  await assertSucceeds(
+    aliceDb.collection("conversations").doc(convId).collection("messages").doc("msg_pdf_1").set({
+      conversationId: convId,
+      senderUid: ALICE_UID,
+      senderUsername: "alice_cs",
+      participantUids: [ALICE_UID, BOB_UID].sort(),
+      text: "OS Lecture 4",
+      messageType: "DOCUMENT",
+      attachmentName: "OS_Lecture_4.pdf",
+      attachmentMime: "application/pdf",
+      fileUrl: "https://firebasestorage.googleapis.com/v0/b/campus/o/os.pdf",
+      storagePath: `chat_files/${convId}/msg_pdf_1/OS_Lecture_4.pdf`,
+      fileSizeBytes: 1843200,
+      reactions: {},
+      readBy: [ALICE_UID],
+      deliveredTo: [ALICE_UID],
+      editedFlag: false,
+      deletedFlag: false,
+      deletedForUids: [],
+      createdAt: mTime,
+      updatedAt: mTime,
+    })
+  );
+
+  // Bob sends a DOCX attachment (>25 MB MUST FAIL)
+  await assertFails(
+    bobDb.collection("conversations").doc(convId).collection("messages").doc("msg_huge_fail").set({
+      conversationId: convId,
+      senderUid: BOB_UID,
+      senderUsername: "bob_it",
+      participantUids: [ALICE_UID, BOB_UID].sort(),
+      text: "",
+      messageType: "DOCUMENT",
+      attachmentName: "huge.docx",
+      attachmentMime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      fileUrl: "https://firebasestorage.googleapis.com/v0/b/campus/o/huge.docx",
+      storagePath: `chat_files/${convId}/msg_huge_fail/huge.docx`,
+      fileSizeBytes: 30000000,
+      reactions: {},
+      readBy: [BOB_UID],
+      deliveredTo: [BOB_UID],
+      editedFlag: false,
+      deletedFlag: false,
+      deletedForUids: [],
+      createdAt: mTime,
+      updatedAt: mTime,
+    })
+  );
+
+  // Non-participant Faculty CANNOT read Alice & Bob's file message
+  await assertFails(
+    facultyDb.collection("conversations").doc(convId).collection("messages").doc("msg_pdf_1").get()
+  );
+
+  // Alice deletes PDF message for everyone -> clears fileUrl, storagePath, fileSizeBytes cleanly
+  await assertSucceeds(
+    aliceDb.collection("conversations").doc(convId).collection("messages").doc("msg_pdf_1").update({
+      text: "This message was deleted",
+      deletedFlag: true,
+      mediaBase64: null,
+      attachmentName: null,
+      attachmentMime: null,
+      fileUrl: null,
+      storagePath: null,
+      fileSizeBytes: 0,
+      updatedAt: tsPast(1000),
+    })
+  );
+
+  // Group chat file sharing: member sends XLSX + WEBP image, non-member cannot read/send
+  await assertSucceeds(
+    aliceDb.collection("groups").doc("grp_files_1").set({
+      name: "MAC2025",
+      description: "Notes & labs",
+      category: "Academic",
+      collegeId: "mits_gwalior",
+      branchRestriction: "Computer Science",
+      departmentRestriction: "CSE",
+      semesterRestriction: "Sem 6",
+      subject: "DBMS",
+      privacy: "PUBLIC",
+      joinPolicy: "OPEN",
+      creatorUid: ALICE_UID,
+      adminUids: [ALICE_UID],
+      memberUids: [ALICE_UID, BOB_UID],
+      pendingRequestUids: [],
+      invitedUids: [],
+      memberCount: 2,
+      lastMessageText: "",
+      createdAt: t,
+      updatedAt: t,
+    })
+  );
+
+  await assertSucceeds(
+    bobDb.collection("groups").doc("grp_files_1").collection("messages").doc("gmsg_xlsx_1").set({
+      groupId: "grp_files_1",
+      senderUid: BOB_UID,
+      senderUsername: "bob_it",
+      memberUids: [ALICE_UID, BOB_UID],
+      text: "",
+      messageType: "DOCUMENT",
+      attachmentName: "Lab_Attendance.xlsx",
+      attachmentMime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      fileUrl: "https://firebasestorage.googleapis.com/v0/b/campus/o/att.xlsx",
+      storagePath: "group_files/grp_files_1/gmsg_xlsx_1/Lab_Attendance.xlsx",
+      fileSizeBytes: 64200,
+      reactions: {},
+      readBy: [BOB_UID],
+      createdAt: mTime,
+      updatedAt: mTime,
+    })
+  );
+
+  await assertFails(
+    facultyDb.collection("groups").doc("grp_files_1").collection("messages").doc("gmsg_xlsx_1").get()
+  );
+});
+
+test("Group DP and info edits enforce admin permissions and allowMembersEditInfo toggle", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const facultyDb = testEnv.authenticatedContext(FACULTY_UID).firestore();
+  const t = tsPast(5000);
+
+  // Alice creates a group with an initial DP URL and allowMembersEditInfo=false
+  await assertSucceeds(
+    aliceDb.collection("groups").doc("grp_dp_1").set({
+      name: "MITS Coding Club",
+      description: "Competitive programming & hackathons",
+      category: "Club",
+      collegeId: "mits_gwalior",
+      branchRestriction: "Computer Science",
+      departmentRestriction: "CSE",
+      semesterRestriction: "",
+      subject: "",
+      privacy: "PUBLIC",
+      joinPolicy: "OPEN",
+      creatorUid: ALICE_UID,
+      adminUids: [ALICE_UID],
+      memberUids: [ALICE_UID, BOB_UID],
+      pendingRequestUids: [],
+      invitedUids: [],
+      memberCount: 2,
+      photoUrl: "https://firebasestorage.googleapis.com/v0/b/campus/o/dp1.jpg",
+      photoStoragePath: "group_avatars/grp_dp_1/dp_1.jpg",
+      photoUpdatedAt: t,
+      photoUpdatedByUid: ALICE_UID,
+      allowMembersEditInfo: false,
+      lastMessageText: "Group created",
+      createdAt: t,
+      updatedAt: t,
+    })
+  );
+
+  // Non-admin member Bob CANNOT change DP or name/description when allowMembersEditInfo == false
+  await assertFails(
+    bobDb.collection("groups").doc("grp_dp_1").update({
+      photoUrl: "https://firebasestorage.googleapis.com/v0/b/campus/o/bob_hack.jpg",
+      photoStoragePath: "group_avatars/grp_dp_1/dp_bob.jpg",
+      photoUpdatedAt: tsPast(3000),
+      photoUpdatedByUid: BOB_UID,
+      updatedAt: tsPast(3000),
+    })
+  );
+  await assertFails(
+    bobDb.collection("groups").doc("grp_dp_1").update({
+      name: "Bob Hijacked Club",
+      updatedAt: tsPast(3000),
+    })
+  );
+
+  // Regular member Bob CANNOT self-enable allowMembersEditInfo
+  await assertFails(
+    bobDb.collection("groups").doc("grp_dp_1").update({
+      allowMembersEditInfo: true,
+      updatedAt: tsPast(3000),
+    })
+  );
+
+  // Admin Alice CAN update group DP, name, description, and remove DP
+  await assertSucceeds(
+    aliceDb.collection("groups").doc("grp_dp_1").update({
+      photoUrl: "https://firebasestorage.googleapis.com/v0/b/campus/o/dp2.jpg",
+      photoStoragePath: "group_avatars/grp_dp_1/dp_2.jpg",
+      photoUpdatedAt: tsPast(2500),
+      photoUpdatedByUid: ALICE_UID,
+      updatedAt: tsPast(2500),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("groups").doc("grp_dp_1").update({
+      name: "MITS Coding & AI Club",
+      description: "Updated description by admin",
+      updatedAt: tsPast(2000),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("groups").doc("grp_dp_1").update({
+      photoUrl: null,
+      photoStoragePath: null,
+      photoUpdatedAt: null,
+      photoUpdatedByUid: null,
+      updatedAt: tsPast(1800),
+    })
+  );
+
+  // Admin Alice enables allowMembersEditInfo=true
+  await assertSucceeds(
+    aliceDb.collection("groups").doc("grp_dp_1").update({
+      allowMembersEditInfo: true,
+      updatedAt: tsPast(1500),
+    })
+  );
+
+  // Regular member Bob CAN now update DP and description, but STILL cannot toggle allowMembersEditInfo
+  await assertSucceeds(
+    bobDb.collection("groups").doc("grp_dp_1").update({
+      photoUrl: "https://firebasestorage.googleapis.com/v0/b/campus/o/dp_bob_ok.jpg",
+      photoStoragePath: "group_avatars/grp_dp_1/dp_bob_ok.jpg",
+      photoUpdatedAt: tsPast(1200),
+      photoUpdatedByUid: BOB_UID,
+      updatedAt: tsPast(1200),
+    })
+  );
+  await assertFails(
+    bobDb.collection("groups").doc("grp_dp_1").update({
+      allowMembersEditInfo: false,
+      updatedAt: tsPast(1100),
+    })
+  );
+
+  // Non-member Faculty CANNOT edit DP or group info even when allowMembersEditInfo == true
+  await assertFails(
+    facultyDb.collection("groups").doc("grp_dp_1").update({
+      photoUrl: "https://firebasestorage.googleapis.com/v0/b/campus/o/outsider.jpg",
+      photoStoragePath: "group_avatars/grp_dp_1/outsider.jpg",
+      photoUpdatedAt: tsPast(1000),
+      photoUpdatedByUid: FACULTY_UID,
+      updatedAt: tsPast(1000),
+    })
+  );
+
+  // Admin Alice CAN set and clear photoBase64 fallback DP when Storage is unprovisioned
+  await assertSucceeds(
+    aliceDb.collection("groups").doc("grp_dp_1").update({
+      photoUrl: null,
+      photoStoragePath: null,
+      photoBase64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk",
+      photoUpdatedAt: tsPast(900),
+      photoUpdatedByUid: ALICE_UID,
+      updatedAt: tsPast(900),
+    })
+  );
+
+  // Oversized photoBase64 (> 250000 chars) MUST FAIL
+  await assertFails(
+    aliceDb.collection("groups").doc("grp_dp_1").update({
+      photoBase64: "A".repeat(250001),
+      photoUpdatedAt: tsPast(850),
+      photoUpdatedByUid: ALICE_UID,
+      updatedAt: tsPast(850),
+    })
+  );
+
+  // Member Bob CAN update photoBase64 when allowMembersEditInfo == true, and Alice can clear it
+  await assertSucceeds(
+    bobDb.collection("groups").doc("grp_dp_1").update({
+      photoUrl: null,
+      photoStoragePath: null,
+      photoBase64: "R0lGODlhAQABAIAAAAUEBAAAACwAAAAAAQABAAACAkQBADs=",
+      photoUpdatedAt: tsPast(800),
+      photoUpdatedByUid: BOB_UID,
+      updatedAt: tsPast(800),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("groups").doc("grp_dp_1").update({
+      photoUrl: null,
+      photoStoragePath: null,
+      photoBase64: null,
+      photoUpdatedAt: null,
+      photoUpdatedByUid: null,
+      updatedAt: tsPast(700),
+    })
+  );
+});
+
+test("Central Status publishing is strictly restricted to verified Faculty accounts and blocked for Students and unverified Faculty", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, authClaimsFor("alice_cs", "STUDENT")).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID, authClaimsFor("bob_it", "STUDENT")).firestore();
+  const facultyDb = testEnv.authenticatedContext(FACULTY_UID, authClaimsFor("prof_sharma", "FACULTY")).firestore();
+  const pendingFacUid = "pending_faculty_6";
+  const pendingFacDb = testEnv.authenticatedContext(pendingFacUid, authClaimsFor("pending_prof", "FACULTY")).firestore();
+  const charlieItUid = "charlie_it_6";
+  const charlieDb = testEnv.authenticatedContext(charlieItUid, authClaimsFor("charlie_it", "STUDENT")).firestore();
+  const t = tsPast(5000);
+  const exp = new Date(Date.now() + 86400000);
+
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).set(validUserPayload(ALICE_UID, "alice_cs", "STUDENT")));
+  await assertSucceeds(bobDb.collection("users").doc(BOB_UID).set(validUserPayload(BOB_UID, "bob_it", "STUDENT")));
+  await assertSucceeds(facultyDb.collection("users").doc(FACULTY_UID).set(validUserPayload(FACULTY_UID, "prof_sharma", "FACULTY")));
+
+  await assertSucceeds(aliceDb.collection("directory_profiles").doc(ALICE_UID).set(validDirectoryPayload(ALICE_UID, "alice_cs", "STUDENT")));
+  await assertSucceeds(bobDb.collection("directory_profiles").doc(BOB_UID).set(validDirectoryPayload(BOB_UID, "bob_it", "STUDENT", { branch: "Information Technology", department: "IT" })));
+  await assertSucceeds(facultyDb.collection("directory_profiles").doc(FACULTY_UID).set(validDirectoryPayload(FACULTY_UID, "prof_sharma", "FACULTY")));
+  await assertSucceeds(charlieDb.collection("directory_profiles").doc(charlieItUid).set(validDirectoryPayload(charlieItUid, "charlie_it", "STUDENT", { branch: "Information Technology", department: "IT" })));
+
+  // Connect Alice & Bob so we can test CONNECTIONS privacy
+  await assertSucceeds(aliceDb.collection("connections").doc(ALICE_UID).set({ userId: ALICE_UID, connectedUserIds: [], updatedAt: t }));
+  await assertSucceeds(bobDb.collection("connections").doc(BOB_UID).set({ userId: BOB_UID, connectedUserIds: [], updatedAt: t }));
+  const reqId = deterministicPairId("conn", ALICE_UID, BOB_UID);
+  await assertSucceeds(
+    aliceDb.collection("connection_requests").doc(reqId).set({
+      fromUid: ALICE_UID,
+      fromUsername: "alice_cs",
+      fromAccountType: "STUDENT",
+      fromDepartment: "CSE",
+      fromBranch: "Computer Science",
+      toUid: BOB_UID,
+      toUsername: "bob_it",
+      toAccountType: "STUDENT",
+      toDepartment: "IT",
+      toBranch: "Information Technology",
+      collegeId: "mits_gwalior",
+      participantUids: [ALICE_UID, BOB_UID].sort(),
+      status: "PENDING",
+      createdAt: t,
+      updatedAt: t,
+    })
+  );
+  const txTime = tsPast(3000);
+  await assertSucceeds(
+    bobDb.runTransaction(async (tx) => {
+      const reqRef = bobDb.collection("connection_requests").doc(reqId);
+      const aRef = bobDb.collection("connections").doc(ALICE_UID);
+      const bRef = bobDb.collection("connections").doc(BOB_UID);
+      await tx.get(reqRef);
+      await tx.get(aRef);
+      await tx.get(bRef);
+      tx.update(reqRef, { status: "ACCEPTED", updatedAt: txTime });
+      tx.set(aRef, { userId: ALICE_UID, connectedUserIds: [BOB_UID], updatedAt: txTime });
+      tx.set(bRef, { userId: BOB_UID, connectedUserIds: [ALICE_UID], updatedAt: txTime });
+    })
+  );
+
+  // 1. Student CANNOT publish a CENTRAL status (even with announcementKind = PERSONAL)
+  await assertFails(
+    aliceDb.collection("statuses").doc("st_student_central").set({
+      authorUid: ALICE_UID,
+      authorUsername: "alice_cs",
+      authorAccountType: "STUDENT",
+      collegeId: "mits_gwalior",
+      branch: "Computer Science",
+      audience: "CENTRAL",
+      announcementKind: "PERSONAL",
+      mediaType: "TEXT",
+      text: "Student trying Central Status",
+      backgroundColorHex: "#1D63ED",
+      viewerCount: 0,
+      reactionCount: 0,
+      clapCount: 0,
+      fireCount: 0,
+      heartCount: 0,
+      graduationCount: 0,
+      expiresAt: exp,
+      createdAt: t,
+      updatedAt: t,
+    })
+  );
+
+  // 2. Student CANNOT spoof authorAccountType=FACULTY on CENTRAL or CONNECTIONS statuses
+  await assertFails(
+    aliceDb.collection("statuses").doc("st_student_spoof_central").set({
+      authorUid: ALICE_UID,
+      authorUsername: "alice_cs",
+      authorAccountType: "FACULTY",
+      collegeId: "mits_gwalior",
+      branch: "Computer Science",
+      audience: "CENTRAL",
+      announcementKind: "FACULTY_PERSONAL",
+      mediaType: "TEXT",
+      text: "Spoofing faculty role",
+      backgroundColorHex: "#1D63ED",
+      viewerCount: 0,
+      reactionCount: 0,
+      clapCount: 0,
+      fireCount: 0,
+      heartCount: 0,
+      graduationCount: 0,
+      expiresAt: exp,
+      createdAt: t,
+      updatedAt: t,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("statuses").doc("st_student_spoof_conn").set({
+      authorUid: ALICE_UID,
+      authorUsername: "alice_cs",
+      authorAccountType: "FACULTY",
+      collegeId: "mits_gwalior",
+      branch: "Computer Science",
+      audience: "CONNECTIONS",
+      announcementKind: "PERSONAL",
+      mediaType: "TEXT",
+      text: "Spoofed connections update",
+      backgroundColorHex: "#1D63ED",
+      viewerCount: 0,
+      reactionCount: 0,
+      clapCount: 0,
+      fireCount: 0,
+      heartCount: 0,
+      graduationCount: 0,
+      expiresAt: exp,
+      createdAt: t,
+      updatedAt: t,
+    })
+  );
+
+  // 3. Student CANNOT escalate accountType in /users or /directory_profiles
+  await assertFails(aliceDb.collection("users").doc(ALICE_UID).update({ accountType: "FACULTY", updatedAt: tsPast(1000) }));
+  await assertFails(aliceDb.collection("directory_profiles").doc(ALICE_UID).update({ accountType: "FACULTY", updatedAt: tsPast(1000) }));
+
+  // 4. Student CAN publish CONNECTIONS & CONNECTIONS_AND_BRANCH, and CANNOT later update audience to CENTRAL
+  await assertSucceeds(
+    aliceDb.collection("statuses").doc("st_student_conn").set({
+      authorUid: ALICE_UID,
+      authorUsername: "alice_cs",
+      authorAccountType: "STUDENT",
+      collegeId: "mits_gwalior",
+      branch: "Computer Science",
+      audience: "CONNECTIONS",
+      announcementKind: "PERSONAL",
+      mediaType: "TEXT",
+      text: "Connections only note",
+      backgroundColorHex: "#7C3AED",
+      viewerCount: 0,
+      reactionCount: 0,
+      clapCount: 0,
+      fireCount: 0,
+      heartCount: 0,
+      graduationCount: 0,
+      expiresAt: exp,
+      createdAt: t,
+      updatedAt: t,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("statuses").doc("st_student_conn_branch").set({
+      authorUid: ALICE_UID,
+      authorUsername: "alice_cs",
+      authorAccountType: "STUDENT",
+      collegeId: "mits_gwalior",
+      branch: "Computer Science",
+      audience: "CONNECTIONS_AND_BRANCH",
+      announcementKind: "PERSONAL",
+      mediaType: "TEXT",
+      text: "CSE & friends note",
+      backgroundColorHex: "#06B6D4",
+      viewerCount: 0,
+      reactionCount: 0,
+      clapCount: 0,
+      fireCount: 0,
+      heartCount: 0,
+      graduationCount: 0,
+      expiresAt: exp,
+      createdAt: t,
+      updatedAt: t,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("statuses").doc("st_student_conn").update({
+      audience: "CENTRAL",
+      updatedAt: tsPast(800),
+    })
+  );
+
+  // Accepted connection Bob can read Student's CONNECTIONS status; unconnected Charlie cannot
+  await assertSucceeds(bobDb.collection("statuses").doc("st_student_conn").get());
+  await assertFails(charlieDb.collection("statuses").doc("st_student_conn").get());
+
+  // 5. Unverified (PENDING) Faculty cannot self-verify without verified token and cannot publish CENTRAL
+  const forgedVerifiedFaculty = {
+    ...validUserPayload(pendingFacUid, "unverified_prof", "FACULTY"),
+    collegeEmailVerified: false,
+    verificationStatus: "VERIFIED",
+  };
+  await assertFails(pendingFacDb.collection("users").doc(pendingFacUid).set(forgedVerifiedFaculty));
+
+  // Unverified @gmail.com user cannot register in /users
+  await assertFails(
+    pendingFacDb.collection("users").doc(pendingFacUid).set({
+      ...validUserPayload(pendingFacUid, "pending_prof", "FACULTY"),
+      email: "pending_prof@gmail.com",
+      collegeEmail: "pending_prof@gmail.com",
+      collegeEmailVerified: false,
+      verificationStatus: "PENDING",
+    })
+  );
+
+  // Even if a PENDING faculty doc exists from legacy migration, they cannot publish CENTRAL status
+  const validPendingFaculty = {
+    ...validUserPayload(pendingFacUid, "pending_prof", "FACULTY"),
+    verificationStatus: "PENDING",
+  };
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("users").doc(pendingFacUid).set(validPendingFaculty);
+  });
+  await assertFails(
+    pendingFacDb.collection("statuses").doc("st_pending_fac_central").set({
+      authorUid: pendingFacUid,
+      authorUsername: "pending_prof",
+      authorAccountType: "FACULTY",
+      collegeId: "mits_gwalior",
+      branch: "Computer Science",
+      audience: "CENTRAL",
+      announcementKind: "OFFICIAL_ANNOUNCEMENT",
+      mediaType: "TEXT",
+      text: "Unverified faculty central attempt",
+      backgroundColorHex: "#0B2545",
+      viewerCount: 0,
+      reactionCount: 0,
+      clapCount: 0,
+      fireCount: 0,
+      heartCount: 0,
+      graduationCount: 0,
+      expiresAt: exp,
+      createdAt: t,
+      updatedAt: t,
+    })
+  );
+
+  // 6. Verified Faculty CAN publish CENTRAL status + OFFICIAL_ANNOUNCEMENT, visible to all eligible campus users
+  await assertSucceeds(
+    facultyDb.collection("statuses").doc("st_faculty_central_official").set({
+      authorUid: FACULTY_UID,
+      authorUsername: "prof_sharma",
+      authorAccountType: "FACULTY",
+      collegeId: "mits_gwalior",
+      branch: "Computer Science",
+      audience: "CENTRAL",
+      announcementKind: "OFFICIAL_ANNOUNCEMENT",
+      mediaType: "TEXT",
+      text: "Campus-wide exam timetable released.",
+      backgroundColorHex: "#0B2545",
+      viewerCount: 0,
+      reactionCount: 0,
+      clapCount: 0,
+      fireCount: 0,
+      heartCount: 0,
+      graduationCount: 0,
+      expiresAt: exp,
+      createdAt: t,
+      updatedAt: t,
+    })
+  );
+  await assertSucceeds(aliceDb.collection("statuses").doc("st_faculty_central_official").get());
+  await assertSucceeds(charlieDb.collection("statuses").doc("st_faculty_central_official").get());
+});
+
+test("Email OTP security locks OTP collections from clients and enforces domain-matched roles", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const studentDb = testEnv.authenticatedContext(ALICE_UID, authClaimsFor("alice_cs", "STUDENT")).firestore();
+  const facultyDb = testEnv.authenticatedContext(FACULTY_UID, authClaimsFor("prof_sharma", "FACULTY")).firestore();
+  const gmailDb = testEnv.authenticatedContext("gmail_user_1", {
+    email: "random@gmail.com",
+    email_verified: true,
+    collegeEmail: "random@gmail.com",
+    collegeEmailVerified: true,
+  }).firestore();
+  const unverifiedStudentDb = testEnv.authenticatedContext("unverified_stu_1", {
+    email: "alice_cs@mitsgwl.ac.in",
+    email_verified: false,
+  }).firestore();
+  const t = tsPast(2000);
+
+  // 1. Clients (unauthenticated or authenticated) CANNOT read or write OTP or rate limit docs
+  await assertFails(unauthDb.collection("email_otps").doc("email_123").get());
+  await assertFails(studentDb.collection("email_otps").doc("email_123").get());
+  await assertFails(studentDb.collection("email_otps").doc("email_123").set({ otp: "123456", createdAt: t }));
+  await assertFails(studentDb.collection("otp_rate_limits").doc("rl_123").set({ count: 0 }));
+
+  // 2. Personal gmail account is blocked even with verified token
+  await assertFails(
+    gmailDb.collection("users").doc("gmail_user_1").set({
+      ...validUserPayload("gmail_user_1", "random_user", "STUDENT"),
+      email: "random@gmail.com",
+      collegeEmail: "random@gmail.com",
+    })
+  );
+
+  // 3. Student email without verified OTP token cannot register
+  await assertFails(
+    unverifiedStudentDb.collection("users").doc("unverified_stu_1").set(
+      validUserPayload("unverified_stu_1", "alice_cs", "STUDENT")
+    )
+  );
+
+  // 4. Student (@mitsgwl.ac.in) CANNOT spoof FACULTY role or accountType
+  await assertFails(
+    studentDb.collection("users").doc(ALICE_UID).set({
+      ...validUserPayload(ALICE_UID, "alice_cs", "FACULTY"),
+      email: "alice_cs@mitsgwl.ac.in",
+      collegeEmail: "alice_cs@mitsgwl.ac.in",
+    })
+  );
+
+  // 5. Faculty (@mitsgwalior.in) CANNOT register with STUDENT role/token mismatch
+  await assertFails(
+    facultyDb.collection("users").doc(FACULTY_UID).set({
+      ...validUserPayload(FACULTY_UID, "prof_sharma", "STUDENT"),
+      email: "prof_sharma@mitsgwalior.in",
+      collegeEmail: "prof_sharma@mitsgwalior.in",
+    })
+  );
+
+  // 6. Valid Student & Faculty registrations succeed and lock email/role against later updates
+  await assertSucceeds(studentDb.collection("users").doc(ALICE_UID).set(validUserPayload(ALICE_UID, "alice_cs", "STUDENT")));
+  await assertSucceeds(facultyDb.collection("users").doc(FACULTY_UID).set(validUserPayload(FACULTY_UID, "prof_sharma", "FACULTY")));
+
+  await assertFails(studentDb.collection("users").doc(ALICE_UID).update({ role: "FACULTY", updatedAt: tsPast(500) }));
+  await assertFails(studentDb.collection("users").doc(ALICE_UID).update({ collegeEmail: "prof_sharma@mitsgwalior.in", updatedAt: tsPast(500) }));
+  await assertSucceeds(studentDb.collection("users").doc(ALICE_UID).update({ semester: "Sem 7", updatedAt: tsPast(500) }));
+});
+
+
+
+
 

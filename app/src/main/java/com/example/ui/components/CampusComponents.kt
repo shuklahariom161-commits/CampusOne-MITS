@@ -54,6 +54,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
 import com.example.data.AccountType
 import com.example.data.MediaUtils
 import com.example.data.VerificationStatus
@@ -110,13 +111,15 @@ fun rememberBase64ImageBitmap(base64: String?): ImageBitmap? {
 fun CampusAvatar(
     username: String,
     avatarBase64: String? = null,
+    profilePictureUrl: String? = null,
     size: Dp = 46.dp,
     showOnlineDot: Boolean = false,
     hasStatusRing: Boolean = false,
     isFaculty: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    val bitmap = rememberBase64ImageBitmap(avatarBase64)
+    val cleanUrl = profilePictureUrl?.takeIf { it.isNotBlank() }
+    val bitmap = rememberBase64ImageBitmap(if (cleanUrl == null) avatarBase64 else null)
     val initials = remember(username) {
         username.trim().removePrefix("@").take(2).uppercase().ifBlank { "C1" }
     }
@@ -138,20 +141,26 @@ fun CampusAvatar(
                 ),
             contentAlignment = Alignment.Center
         ) {
-            if (bitmap != null) {
+            Text(
+                text = initials,
+                style = MaterialTheme.typography.titleSmall.copy(
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold
+                )
+            )
+            if (cleanUrl != null) {
+                AsyncImage(
+                    model = cleanUrl,
+                    contentDescription = "$username avatar",
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop
+                )
+            } else if (bitmap != null) {
                 Image(
                     bitmap = bitmap,
                     contentDescription = "$username avatar",
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop
-                )
-            } else {
-                Text(
-                    text = initials,
-                    style = MaterialTheme.typography.titleSmall.copy(
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold
-                    )
                 )
             }
         }

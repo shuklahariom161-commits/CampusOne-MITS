@@ -14,6 +14,44 @@ enum class ProfileVisibility { CAMPUS, CONNECTIONS, PRIVATE }
 enum class ConnectionPrivacy { EVERYONE, SAME_BRANCH, NOBODY }
 enum class StatusAudience { CONNECTIONS, BRANCH, CONNECTIONS_AND_BRANCH, CENTRAL }
 enum class AnnouncementKind { PERSONAL, FACULTY_PERSONAL, OFFICIAL_ANNOUNCEMENT }
+
+object StatusPrivacyPolicy {
+    fun allowedCreateAudiences(account: UserAccount): List<StatusAudience> =
+        if (account.isFacultyAccount()) {
+            listOf(
+                StatusAudience.CONNECTIONS,
+                StatusAudience.CONNECTIONS_AND_BRANCH,
+                StatusAudience.CENTRAL
+            )
+        } else {
+            listOf(
+                StatusAudience.CONNECTIONS,
+                StatusAudience.CONNECTIONS_AND_BRANCH
+            )
+        }
+
+    fun canPublishCentralStatus(account: UserAccount): Boolean =
+        account.isVerifiedFacultyAccount()
+
+    fun defaultCreateAudience(account: UserAccount): StatusAudience {
+        val allowed = allowedCreateAudiences(account)
+        val preferred = safeEnumValue(account.statusPrivacy, StatusAudience.CONNECTIONS_AND_BRANCH)
+        return when {
+            preferred == StatusAudience.CENTRAL && !canPublishCentralStatus(account) ->
+                StatusAudience.CONNECTIONS_AND_BRANCH
+            preferred in allowed -> preferred
+            else -> StatusAudience.CONNECTIONS_AND_BRANCH
+        }
+    }
+
+    fun sanitizeAudienceForAccount(requested: StatusAudience, account: UserAccount): StatusAudience =
+        when {
+            requested == StatusAudience.CENTRAL && canPublishCentralStatus(account) -> StatusAudience.CENTRAL
+            requested == StatusAudience.BRANCH && !account.isFacultyAccount() -> StatusAudience.CONNECTIONS_AND_BRANCH
+            requested in allowedCreateAudiences(account) && requested != StatusAudience.CENTRAL -> requested
+            else -> StatusAudience.CONNECTIONS_AND_BRANCH
+        }
+}
 enum class StatusMediaType { TEXT, IMAGE, VIDEO, VIDEO_LINK }
 enum class StatusReactionType(val emoji: String, val label: String) {
     CLAP("👏", "Clap"),
@@ -72,13 +110,63 @@ data class CollegeInfo(
     @ServerTimestamp val createdAt: Timestamp? = null
 )
 
+data class ResolvedCollegeRole(
+    val email: String,
+    val domain: String,
+    val accountType: AccountType,
+    val collegeId: String,
+    val collegeName: String
+)
+
+object DomainRolePolicy {
+    const val STUDENT_DOMAIN = "mitsgwl.ac.in"
+    const val FACULTY_DOMAIN = "mitsgwalior.in"
+    const val MITS_COLLEGE_ID = "mits_gwalior"
+    const val MITS_COLLEGE_NAME = "Madhav Institute of Technology and Science"
+
+    private val EMAIL_REGEX = Regex("^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$")
+
+    fun normalizeEmail(raw: String): String = raw.trim().lowercase()
+
+    fun isValidEmailFormat(emailRaw: String): Boolean {
+        val email = normalizeEmail(emailRaw)
+        return email.length in 6..120 && EMAIL_REGEX.matches(email)
+    }
+
+    fun resolveForEmail(emailRaw: String): ResolvedCollegeRole? {
+        val email = normalizeEmail(emailRaw)
+        if (!isValidEmailFormat(email)) return null
+        val domain = email.substringAfterLast('@', "")
+        return when (domain) {
+            STUDENT_DOMAIN -> ResolvedCollegeRole(
+                email = email,
+                domain = domain,
+                accountType = AccountType.STUDENT,
+                collegeId = MITS_COLLEGE_ID,
+                collegeName = MITS_COLLEGE_NAME
+            )
+            FACULTY_DOMAIN -> ResolvedCollegeRole(
+                email = email,
+                domain = domain,
+                accountType = AccountType.FACULTY,
+                collegeId = MITS_COLLEGE_ID,
+                collegeName = MITS_COLLEGE_NAME
+            )
+            else -> null
+        }
+    }
+
+    fun roleLabel(accountType: AccountType): String =
+        if (accountType == AccountType.FACULTY) "Faculty" else "Student"
+}
+
 object CollegeCatalog {
     val defaultColleges: List<CollegeInfo> = listOf(
         CollegeInfo(
-            id = "mits_gwalior",
-            name = "Madhav Institute of Technology and Science",
+            id = DomainRolePolicy.MITS_COLLEGE_ID,
+            name = DomainRolePolicy.MITS_COLLEGE_NAME,
             shortName = "MITS",
-            domains = listOf("mitsgwalior.in", "mits.ac.in", "mitsgwl.ac.in"),
+            domains = listOf(DomainRolePolicy.STUDENT_DOMAIN, DomainRolePolicy.FACULTY_DOMAIN),
             branches = listOf(
                 "Computer Science",
                 "Information Technology",
@@ -99,30 +187,16 @@ object CollegeCatalog {
                 "AI & DS",
                 "Applied Sciences"
             )
-        ),
-        CollegeInfo(
-            id = "campusone_partner",
-            name = "CampusOne Partner Institute",
-            shortName = "CPI",
-            domains = listOf("edu.in", "ac.in", "edu"),
-            branches = listOf(
-                "Computer Science",
-                "Data Science",
-                "Electronics",
-                "Mechanical",
-                "Biotechnology"
-            ),
-            departments = listOf("CSE", "DS", "ECE", "ME", "BT")
         )
     )
 
     fun isApprovedDomain(email: String, college: CollegeInfo): Boolean {
+        if (college.id == DomainRolePolicy.MITS_COLLEGE_ID) {
+            return DomainRolePolicy.resolveForEmail(email) != null
+        }
         val domain = email.trim().substringAfterLast("@", "").lowercase()
         if (domain.isBlank()) return false
-        return college.domains.any { approved ->
-            val clean = approved.lowercase()
-            domain == clean || domain.endsWith(".$clean")
-        }
+        return college.domains.any { approved -> domain == approved.lowercase() }
     }
 }
 
@@ -133,9 +207,11 @@ data class UserAccount(
     val userId: String = "",
     val username: String = "",
     val realName: String = "",
+    val fullName: String = "",
     val email: String = "",
     val collegeEmail: String = "",
     val collegeEmailVerified: Boolean = false,
+    val emailVerified: Boolean = false,
     val accountType: String = AccountType.STUDENT.name,
     val collegeId: String = "",
     val collegeName: String = "",
@@ -143,11 +219,16 @@ data class UserAccount(
     val department: String = "",
     val semester: String = "",
     val enrollmentNumber: String = "",
+    val facultyId: String = "",
     val facultyDesignation: String = "",
+    val designation: String = "",
     val verificationStatus: String = VerificationStatus.PENDING.name,
+    val profileCompleted: Boolean = true,
     val showRealName: Boolean = false,
     val bio: String = "",
     val avatarBase64: String? = null,
+    val profilePicture: String? = null,
+    val profilePictureStoragePath: String? = null,
     val onlineVisibility: String = OnlineVisibility.EVERYONE.name,
     val readReceiptsEnabled: Boolean = true,
     val profileVisibility: String = ProfileVisibility.CAMPUS.name,
@@ -165,6 +246,15 @@ data class UserAccount(
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
 
+fun UserAccount.isFacultyAccount(): Boolean =
+    accountType == AccountType.FACULTY.name
+
+fun UserAccount.isVerifiedFacultyAccount(): Boolean =
+    isFacultyAccount() &&
+        !accountSuspended &&
+        (verificationStatus == VerificationStatus.VERIFIED.name ||
+            verificationStatus == VerificationStatus.ADMIN_VERIFIED.name)
+
 @Keep
 @IgnoreExtraProperties
 data class DirectoryProfile(
@@ -181,11 +271,13 @@ data class DirectoryProfile(
     val department: String = "",
     val semester: String = "",
     val facultyDesignation: String = "",
+    val designation: String = "",
     val enrollmentLookupHash: String = "",
     val emailLookupHash: String = "",
     val verificationStatus: String = VerificationStatus.PENDING.name,
     val bio: String = "",
     val avatarBase64: String? = null,
+    val profilePicture: String? = null,
     val onlineNow: Boolean = false,
     val lastSeenAt: Timestamp? = null,
     val onlineVisibility: String = OnlineVisibility.EVERYONE.name,
@@ -317,6 +409,9 @@ data class ChatMessage(
     val attachmentName: String? = null,
     val attachmentMime: String? = null,
     val mediaBase64: String? = null,
+    val fileUrl: String? = null,
+    val storagePath: String? = null,
+    val fileSizeBytes: Long = 0L,
     val replyToMessageId: String? = null,
     val replyToPreview: String? = null,
     val reactions: Map<String, String> = emptyMap(),
@@ -327,7 +422,25 @@ data class ChatMessage(
     val deletedForUids: List<String> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
-)
+) {
+    fun toAttachmentPayload(): ChatAttachmentPayload {
+        val inferredName = attachmentName?.takeIf { it.isNotBlank() }
+            ?: if (messageType == MessageType.IMAGE.name) "photo.jpg" else "attachment"
+        val inferredMime = attachmentMime?.takeIf { it.isNotBlank() }
+            ?: ChatAttachmentSpecs.inferMimeType(inferredName, messageType)
+        val resolvedType = ChatAttachmentSpecs.resolveMessageType(messageType, inferredName, inferredMime)
+        return ChatAttachmentPayload(
+            messageId = id,
+            fileName = inferredName,
+            mimeType = inferredMime,
+            sizeBytes = fileSizeBytes,
+            messageType = resolvedType,
+            mediaBase64 = mediaBase64,
+            fileUrl = fileUrl,
+            storagePath = storagePath
+        )
+    }
+}
 
 @Keep
 @IgnoreExtraProperties
@@ -410,11 +523,20 @@ data class CampusGroup(
     val pendingRequestUids: List<String> = emptyList(),
     val invitedUids: List<String> = emptyList(),
     val memberCount: Long = 1L,
+    val photoUrl: String? = null,
+    val photoStoragePath: String? = null,
+    val photoBase64: String? = null,
+    val photoUpdatedAt: Timestamp? = null,
+    val photoUpdatedByUid: String? = null,
+    val allowMembersEditInfo: Boolean = false,
     val lastMessageText: String = "",
     val lastMessageAt: Timestamp? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
-)
+) {
+    fun isGroupAdmin(uid: String): Boolean = uid.isNotBlank() && (uid in adminUids || uid == creatorUid)
+    fun canEditGroupInfo(uid: String): Boolean = uid.isNotBlank() && (isGroupAdmin(uid) || (allowMembersEditInfo && uid in memberUids))
+}
 
 @Keep
 @IgnoreExtraProperties
@@ -427,14 +549,36 @@ data class GroupMessage(
     val text: String = "",
     val messageType: String = MessageType.TEXT.name,
     val attachmentName: String? = null,
+    val attachmentMime: String? = null,
     val mediaBase64: String? = null,
+    val fileUrl: String? = null,
+    val storagePath: String? = null,
+    val fileSizeBytes: Long = 0L,
     val replyToMessageId: String? = null,
     val replyToPreview: String? = null,
     val reactions: Map<String, String> = emptyMap(),
     val readBy: List<String> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
-)
+) {
+    fun toAttachmentPayload(): ChatAttachmentPayload {
+        val inferredName = attachmentName?.takeIf { it.isNotBlank() }
+            ?: if (messageType == MessageType.IMAGE.name) "photo.jpg" else "attachment"
+        val inferredMime = attachmentMime?.takeIf { it.isNotBlank() }
+            ?: ChatAttachmentSpecs.inferMimeType(inferredName, messageType)
+        val resolvedType = ChatAttachmentSpecs.resolveMessageType(messageType, inferredName, inferredMime)
+        return ChatAttachmentPayload(
+            messageId = id,
+            fileName = inferredName,
+            mimeType = inferredMime,
+            sizeBytes = fileSizeBytes,
+            messageType = resolvedType,
+            mediaBase64 = mediaBase64,
+            fileUrl = fileUrl,
+            storagePath = storagePath
+        )
+    }
+}
 
 @Keep
 @IgnoreExtraProperties
@@ -463,3 +607,142 @@ data class AuditLog(
     val details: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null
 )
+
+enum class TransferStatus { UPLOADING, DOWNLOADING, FAILED, COMPLETED }
+
+enum class ChatFileCategory {
+    IMAGE, PDF, WORD, EXCEL, POWERPOINT, TEXT, CSV, ZIP, OTHER
+}
+
+object ChatAttachmentSpecs {
+    const val MAX_FILE_SIZE_BYTES: Long = 25L * 1024L * 1024L
+
+    val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp")
+    val DOCUMENT_EXTENSIONS = setOf("pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "csv", "zip")
+    val ALL_SUPPORTED_EXTENSIONS = IMAGE_EXTENSIONS + DOCUMENT_EXTENSIONS
+
+    val DOCUMENT_PICKER_MIMES = arrayOf(
+        "application/pdf",
+        "application/msword",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "application/vnd.ms-excel",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "application/vnd.ms-powerpoint",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "text/plain",
+        "text/csv",
+        "application/csv",
+        "text/comma-separated-values",
+        "application/zip",
+        "application/x-zip-compressed",
+        "image/jpeg",
+        "image/png",
+        "image/webp"
+    )
+
+    fun extensionOf(fileName: String?): String =
+        fileName?.substringAfterLast('.', "")?.trim()?.lowercase().orEmpty()
+
+    fun inferMimeType(fileName: String?, messageTypeRaw: String? = null): String {
+        return when (extensionOf(fileName)) {
+            "jpg", "jpeg" -> "image/jpeg"
+            "png" -> "image/png"
+            "webp" -> "image/webp"
+            "pdf" -> "application/pdf"
+            "doc" -> "application/msword"
+            "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            "xls" -> "application/vnd.ms-excel"
+            "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            "ppt" -> "application/vnd.ms-powerpoint"
+            "pptx" -> "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+            "txt" -> "text/plain"
+            "csv" -> "text/csv"
+            "zip" -> "application/zip"
+            else -> if (messageTypeRaw == MessageType.IMAGE.name) "image/jpeg" else "application/octet-stream"
+        }
+    }
+
+    fun categorize(fileName: String?, mimeType: String?): ChatFileCategory {
+        val ext = extensionOf(fileName)
+        val mime = mimeType?.lowercase().orEmpty()
+        return when {
+            ext in IMAGE_EXTENSIONS || mime.startsWith("image/") -> ChatFileCategory.IMAGE
+            ext == "pdf" || mime == "application/pdf" -> ChatFileCategory.PDF
+            ext == "doc" || ext == "docx" || mime.contains("word") -> ChatFileCategory.WORD
+            ext == "xls" || ext == "xlsx" || mime.contains("spreadsheet") || mime.contains("excel") -> ChatFileCategory.EXCEL
+            ext == "ppt" || ext == "pptx" || mime.contains("presentation") || mime.contains("powerpoint") -> ChatFileCategory.POWERPOINT
+            ext == "csv" || mime.contains("csv") -> ChatFileCategory.CSV
+            ext == "txt" || mime == "text/plain" -> ChatFileCategory.TEXT
+            ext == "zip" || mime.contains("zip") -> ChatFileCategory.ZIP
+            else -> ChatFileCategory.OTHER
+        }
+    }
+
+    fun isSupportedFile(fileName: String?, mimeType: String?): Boolean {
+        val ext = extensionOf(fileName)
+        if (ext in ALL_SUPPORTED_EXTENSIONS) return true
+        val mime = mimeType?.lowercase().orEmpty()
+        return mime in DOCUMENT_PICKER_MIMES || mime == "image/jpg"
+    }
+
+    fun resolveMessageType(rawType: String?, fileName: String?, mimeType: String?): MessageType {
+        if (categorize(fileName, mimeType) == ChatFileCategory.IMAGE) return MessageType.IMAGE
+        return safeEnumValue(rawType, MessageType.DOCUMENT)
+    }
+
+    fun formatSize(bytes: Long): String {
+        if (bytes <= 0L) return ""
+        val kb = bytes / 1024.0
+        val mb = kb / 1024.0
+        return when {
+            bytes < 1024L -> "$bytes B"
+            kb < 1024.0 -> String.format(java.util.Locale.US, "%.1f KB", kb)
+            else -> String.format(java.util.Locale.US, "%.2f MB", mb)
+        }
+    }
+}
+
+data class ChatAttachmentPayload(
+    val messageId: String,
+    val fileName: String,
+    val mimeType: String,
+    val sizeBytes: Long,
+    val messageType: MessageType,
+    val mediaBase64: String? = null,
+    val fileUrl: String? = null,
+    val storagePath: String? = null
+) {
+    val category: ChatFileCategory
+        get() = ChatAttachmentSpecs.categorize(fileName, mimeType)
+
+    val hasDownloadableSource: Boolean
+        get() = !storagePath.isNullOrBlank() || !fileUrl.isNullOrBlank() || !mediaBase64.isNullOrBlank()
+}
+
+data class PendingAttachmentUpload(
+    val transferId: String,
+    val targetKind: String, // "DM" or "GROUP"
+    val targetId: String,
+    val conversation: Conversation? = null,
+    val group: CampusGroup? = null,
+    val stagedFilePath: String,
+    val fileName: String,
+    val mimeType: String,
+    val sizeBytes: Long,
+    val messageType: MessageType,
+    val caption: String,
+    val replyToMessageId: String? = null,
+    val replyToPreview: String? = null,
+    val progress: Float = 0f,
+    val status: TransferStatus = TransferStatus.UPLOADING,
+    val errorMessage: String? = null
+)
+
+data class AttachmentDownloadState(
+    val messageId: String,
+    val status: TransferStatus,
+    val progress: Float = 0f,
+    val localFilePath: String? = null,
+    val errorMessage: String? = null
+)
+

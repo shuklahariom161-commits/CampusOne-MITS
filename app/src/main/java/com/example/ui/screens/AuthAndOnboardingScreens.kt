@@ -1,9 +1,13 @@
 package com.example.ui.screens
 
-import androidx.compose.foundation.Image
+import android.content.ActivityNotFoundException
+import android.net.Uri
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,25 +16,32 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AlternateEmail
 import androidx.compose.material.icons.filled.Badge
+import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Email
-import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -38,55 +49,218 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.AccountType
+import com.example.data.ChatFileManager
 import com.example.data.CollegeCatalog
 import com.example.data.CollegeInfo
-import com.example.data.GoogleSignInButton
+import com.example.data.DomainRolePolicy
+import com.example.data.EmailOtpAuthClient
+import com.example.data.OtpBackendException
+import com.example.ui.components.CampusAvatar
 import com.example.ui.components.CampusLogoMark
 import com.example.ui.components.ErrorStateCard
+import com.example.ui.components.GroupAvatarCropDialog
+import com.example.ui.theme.CampusBlue
 import com.example.ui.theme.CampusCyan
-import com.example.ui.theme.CampusNavy
 import com.example.ui.theme.CampusNavyDeep
+import com.example.ui.theme.CampusNavySurfaceDark
+import com.example.ui.theme.CampusOutlineDark
+import com.example.ui.theme.CampusTextPrimaryDark
+import com.example.ui.theme.CampusTextSecondaryDark
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.io.File
+
+private enum class EmailOtpStep {
+    ENTER_EMAIL,
+    VERIFY_OTP
+}
 
 @Composable
 fun AuthScreen(onAuthSuccess: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    var step by remember { mutableStateOf(EmailOtpStep.ENTER_EMAIL) }
+    var emailInput by remember { mutableStateOf("") }
+    var activeTargetEmail by remember { mutableStateOf("") }
+    var detectedRole by remember { mutableStateOf<AccountType?>(null) }
+    val otpDigits = remember { mutableStateListOf("", "", "", "", "", "") }
+    val focusRequesters = remember { List(6) { FocusRequester() } }
+
+    var isSendingOtp by remember { mutableStateOf(false) }
+    var isVerifyingOtp by remember { mutableStateOf(false) }
+    var resendCooldownSeconds by remember { mutableIntStateOf(0) }
+    var otpExpiresRemainingSeconds by remember { mutableIntStateOf(300) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var infoMessage by remember { mutableStateOf<String?>(null) }
+
+    val liveDomainInfo = remember(emailInput) { DomainRolePolicy.resolveForEmail(emailInput) }
+
+    LaunchedEffect(step, resendCooldownSeconds) {
+        if (step == EmailOtpStep.VERIFY_OTP && resendCooldownSeconds > 0) {
+            delay(1000L)
+            resendCooldownSeconds = (resendCooldownSeconds - 1).coerceAtLeast(0)
+        }
+    }
+
+    LaunchedEffect(step, otpExpiresRemainingSeconds) {
+        if (step == EmailOtpStep.VERIFY_OTP && otpExpiresRemainingSeconds > 0) {
+            delay(1000L)
+            otpExpiresRemainingSeconds = (otpExpiresRemainingSeconds - 1).coerceAtLeast(0)
+        }
+    }
+
+    fun clearOtpDigits() {
+        for (i in 0 until 6) otpDigits[i] = ""
+    }
+
+    fun triggerSendOtp(isResend: Boolean = false) {
+        val target = DomainRolePolicy.normalizeEmail(if (isResend) activeTargetEmail else emailInput)
+        if (!DomainRolePolicy.isValidEmailFormat(target)) {
+            errorMessage = "Please enter a valid college email address."
+            return
+        }
+        val domainInfo = DomainRolePolicy.resolveForEmail(target)
+        if (domainInfo == null) {
+            errorMessage = "Please enter an authorized MITS college email address."
+            return
+        }
+        keyboardController?.hide()
+        errorMessage = null
+        infoMessage = null
+        isSendingOtp = true
+
+        scope.launch {
+            val res = EmailOtpAuthClient.sendEmailOtp(target)
+            isSendingOtp = false
+            res.fold(
+                onSuccess = { resp ->
+                    activeTargetEmail = resp.email
+                    detectedRole = resp.role
+                    resendCooldownSeconds = resp.cooldownSeconds
+                    otpExpiresRemainingSeconds = resp.expiresInSeconds
+                    clearOtpDigits()
+                    step = EmailOtpStep.VERIFY_OTP
+                    infoMessage = if (isResend) {
+                        "A fresh 6-digit verification code was sent to ${resp.email}."
+                    } else {
+                        resp.message
+                    }
+                },
+                onFailure = { err ->
+                    val otpErr = err as? OtpBackendException
+                    if (otpErr?.retryAfterSeconds != null && otpErr.retryAfterSeconds > 0) {
+                        resendCooldownSeconds = otpErr.retryAfterSeconds
+                    }
+                    errorMessage = err.message ?: "Failed to send verification code."
+                }
+            )
+        }
+    }
+
+    fun triggerVerifyOtp() {
+        val code = otpDigits.joinToString("")
+        if (otpExpiresRemainingSeconds <= 0) {
+            errorMessage = "This verification code has expired. Tap Resend OTP to get a new code."
+            return
+        }
+        if (code.length != 6 || !code.all { it.isDigit() }) {
+            errorMessage = "Please enter the complete 6-digit verification code."
+            return
+        }
+        keyboardController?.hide()
+        errorMessage = null
+        isVerifyingOtp = true
+
+        scope.launch {
+            val res = EmailOtpAuthClient.verifyEmailOtp(activeTargetEmail, code)
+            isVerifyingOtp = false
+            res.fold(
+                onSuccess = { resp ->
+                    errorMessage = null
+                    infoMessage = "Verified ${resp.email} (${DomainRolePolicy.roleLabel(resp.role)}). Signing you in..."
+                    onAuthSuccess()
+                },
+                onFailure = { err ->
+                    errorMessage = err.message ?: "Verification failed. Check your OTP and try again."
+                }
+            )
+        }
+    }
+
+    BackHandler(enabled = step == EmailOtpStep.VERIFY_OTP && !isVerifyingOtp && !isSendingOtp) {
+        step = EmailOtpStep.ENTER_EMAIL
+        errorMessage = null
+        infoMessage = null
+        clearOtpDigits()
+    }
 
     Scaffold(
-        modifier = Modifier.fillMaxSize(),
-        containerColor = MaterialTheme.colorScheme.background
+        modifier = Modifier
+            .fillMaxSize()
+            .imePadding(),
+        containerColor = CampusNavyDeep
     ) { innerPadding ->
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            CampusNavyDeep,
+                            Color(0xFF0A1D3D),
+                            CampusNavyDeep
+                        )
+                    )
+                )
                 .padding(innerPadding),
             contentAlignment = Alignment.Center
         ) {
@@ -102,11 +276,12 @@ fun AuthScreen(onAuthSuccess: () -> Unit) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(210.dp)
+                            .height(196.dp)
                             .clip(MaterialTheme.shapes.extraLarge)
+                            .background(CampusNavyDeep)
                     ) {
-                        Image(
-                            painter = painterResource(id = R.drawable.img_campus_hero),
+                        AsyncImage(
+                            model = R.drawable.img_campus_hero,
                             contentDescription = "CampusOne network illustration",
                             modifier = Modifier.fillMaxSize(),
                             contentScale = ContentScale.Crop
@@ -118,7 +293,7 @@ fun AuthScreen(onAuthSuccess: () -> Unit) {
                                     Brush.verticalGradient(
                                         listOf(
                                             Color.Transparent,
-                                            CampusNavyDeep.copy(alpha = 0.88f)
+                                            CampusNavyDeep.copy(alpha = 0.92f)
                                         )
                                     )
                                 )
@@ -129,13 +304,13 @@ fun AuthScreen(onAuthSuccess: () -> Unit) {
                                 .padding(20.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            CampusLogoMark(size = 48.dp)
+                            CampusLogoMark(size = 50.dp)
                             Spacer(modifier = Modifier.width(14.dp))
                             Column {
                                 Text(
                                     text = "CampusOne",
-                                    style = MaterialTheme.typography.headlineMedium,
-                                    color = Color.White
+                                    style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = CampusTextPrimaryDark
                                 )
                                 Text(
                                     text = "One Campus. One Community.",
@@ -150,86 +325,323 @@ fun AuthScreen(onAuthSuccess: () -> Unit) {
 
                     Text(
                         text = "Private messaging built for your college.",
-                        style = MaterialTheme.typography.headlineSmall
+                        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = CampusTextPrimaryDark
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = "Connect with verified students and faculty by branch, join academic groups, and share 24-hour campus updates while keeping your real name private by default.",
+                        text = if (step == EmailOtpStep.ENTER_EMAIL) {
+                            "Sign in with your verified institutional college email."
+                        } else {
+                            "Enter the 6-digit verification code sent to $activeTargetEmail."
+                        },
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = CampusTextSecondaryDark
                     )
 
-                    Spacer(modifier = Modifier.height(20.dp))
+                    Spacer(modifier = Modifier.height(22.dp))
 
-                    FeatureRow(
-                        icon = Icons.Default.VerifiedUser,
-                        title = "Privacy-First Identity",
-                        subtitle = "Username-first profiles; real names & enrollment numbers stay hidden unless you opt in."
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    FeatureRow(
-                        icon = Icons.Default.Groups,
-                        title = "Branches, Faculty & Clubs",
-                        subtitle = "Dedicated feeds for Faculty Updates, Branch Updates, Central Announcements & Study Groups."
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    FeatureRow(
-                        icon = Icons.Default.Lock,
-                        title = "Verified Campus Access",
-                        subtitle = "Institutional domain validation, block lists, and linked session management."
-                    )
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = CampusNavySurfaceDark,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, CampusOutlineDark, RoundedCornerShape(22.dp))
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            if (step == EmailOtpStep.ENTER_EMAIL) {
+                                OutlinedTextField(
+                                    value = emailInput,
+                                    onValueChange = {
+                                        emailInput = it.take(120)
+                                        errorMessage = null
+                                    },
+                                    label = { Text("Enter Your College Email") },
+                                    leadingIcon = {
+                                        Icon(Icons.Default.Email, contentDescription = null, tint = CampusCyan)
+                                    },
+                                    trailingIcon = {
+                                        if (liveDomainInfo != null) {
+                                            Icon(
+                                                Icons.Default.CheckCircle,
+                                                contentDescription = "Authorized college domain",
+                                                tint = CampusCyan
+                                            )
+                                        }
+                                    },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.Email,
+                                        imeAction = ImeAction.Done
+                                    ),
+                                    keyboardActions = KeyboardActions(onDone = { triggerSendOtp(isResend = false) }),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = CampusCyan,
+                                        unfocusedBorderColor = CampusOutlineDark,
+                                        focusedLabelColor = CampusCyan,
+                                        unfocusedLabelColor = CampusTextSecondaryDark,
+                                        focusedTextColor = CampusTextPrimaryDark,
+                                        unfocusedTextColor = CampusTextPrimaryDark
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("email_input")
+                                )
+
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (liveDomainInfo?.accountType == AccountType.FACULTY) Icons.Default.Badge else Icons.Default.School,
+                                        contentDescription = null,
+                                        tint = CampusCyan,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = when (liveDomainInfo?.accountType) {
+                                            AccountType.STUDENT -> "MITS Student account recognized"
+                                            AccountType.FACULTY -> "MITS Faculty account recognized"
+                                            null -> "Verified institutional email required"
+                                        },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (liveDomainInfo != null) CampusCyan else CampusTextSecondaryDark
+                                    )
+                                }
+
+                                errorMessage?.let { ErrorStateCard(message = it) }
+
+                                Button(
+                                    onClick = { triggerSendOtp(isResend = false) },
+                                    enabled = !isSendingOtp,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(54.dp)
+                                        .testTag("send_otp_button"),
+                                    shape = MaterialTheme.shapes.medium,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = CampusBlue,
+                                        contentColor = Color.White
+                                    )
+                                ) {
+                                    if (isSendingOtp) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(22.dp),
+                                            color = Color.White,
+                                            strokeWidth = 2.5.dp
+                                        )
+                                    } else {
+                                        Text("Send OTP", style = MaterialTheme.typography.titleSmall)
+                                    }
+                                }
+
+                                Text(
+                                    text = "Securely verify your college email to join CampusOne.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = CampusTextSecondaryDark,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            } else {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Verification Code",
+                                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = CampusTextPrimaryDark
+                                        )
+                                        Text(
+                                            text = "${activeTargetEmail} (${DomainRolePolicy.roleLabel(detectedRole ?: AccountType.STUDENT)})",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = CampusCyan
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = {
+                                            if (!isVerifyingOtp && !isSendingOtp) {
+                                                step = EmailOtpStep.ENTER_EMAIL
+                                                errorMessage = null
+                                                infoMessage = null
+                                                clearOtpDigits()
+                                            }
+                                        }
+                                    ) {
+                                        Text("Change Email", color = CampusCyan)
+                                    }
+                                }
+
+                                infoMessage?.let { msg ->
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = CampusCyan.copy(alpha = 0.14f),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = msg,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = CampusTextPrimaryDark,
+                                            modifier = Modifier.padding(12.dp)
+                                        )
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    for (i in 0 until 6) {
+                                        OutlinedTextField(
+                                            value = otpDigits[i],
+                                            onValueChange = { raw ->
+                                                errorMessage = null
+                                                val digits = raw.filter { it.isDigit() }
+                                                when {
+                                                    digits.length >= 6 -> {
+                                                        val clip = digits.take(6)
+                                                        for (idx in 0 until 6) {
+                                                            otpDigits[idx] = clip[idx].toString()
+                                                        }
+                                                        focusRequesters[5].requestFocus()
+                                                    }
+                                                    digits.isNotEmpty() -> {
+                                                        otpDigits[i] = digits.last().toString()
+                                                        if (i < 5) focusRequesters[i + 1].requestFocus()
+                                                    }
+                                                    else -> {
+                                                        otpDigits[i] = ""
+                                                    }
+                                                }
+                                            },
+                                            singleLine = true,
+                                            textStyle = LocalTextStyle.current.copy(
+                                                textAlign = TextAlign.Center,
+                                                fontWeight = FontWeight.Bold,
+                                                color = CampusTextPrimaryDark
+                                            ),
+                                            keyboardOptions = KeyboardOptions(
+                                                keyboardType = KeyboardType.Number,
+                                                imeAction = if (i == 5) ImeAction.Done else ImeAction.Next
+                                            ),
+                                            keyboardActions = KeyboardActions(
+                                                onDone = { if (i == 5) triggerVerifyOtp() }
+                                            ),
+                                            colors = OutlinedTextFieldDefaults.colors(
+                                                focusedBorderColor = CampusCyan,
+                                                unfocusedBorderColor = CampusOutlineDark,
+                                                focusedTextColor = CampusTextPrimaryDark,
+                                                unfocusedTextColor = CampusTextPrimaryDark
+                                            ),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .focusRequester(focusRequesters[i])
+                                                .onPreviewKeyEvent { keyEvent ->
+                                                    if (keyEvent.type == KeyEventType.KeyDown &&
+                                                        keyEvent.key == Key.Backspace &&
+                                                        otpDigits[i].isEmpty() &&
+                                                        i > 0
+                                                    ) {
+                                                        otpDigits[i - 1] = ""
+                                                        focusRequesters[i - 1].requestFocus()
+                                                        true
+                                                    } else false
+                                                }
+                                                .testTag("otp_digit_$i")
+                                        )
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    val mins = otpExpiresRemainingSeconds / 60
+                                    val secs = otpExpiresRemainingSeconds % 60
+                                    Text(
+                                        text = if (otpExpiresRemainingSeconds > 0) {
+                                            "Expires in $mins:${secs.toString().padStart(2, '0')}"
+                                        } else {
+                                            "Code expired — request a new OTP"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = CampusTextSecondaryDark
+                                    )
+                                    TextButton(
+                                        onClick = { triggerSendOtp(isResend = true) },
+                                        enabled = resendCooldownSeconds == 0 && !isSendingOtp && !isVerifyingOtp,
+                                        modifier = Modifier.testTag("resend_otp_button")
+                                    ) {
+                                        Text(
+                                            text = if (resendCooldownSeconds > 0) {
+                                                "Resend in ${resendCooldownSeconds}s"
+                                            } else {
+                                                "Resend OTP"
+                                            },
+                                            color = if (resendCooldownSeconds == 0) CampusCyan else CampusTextSecondaryDark
+                                        )
+                                    }
+                                }
+
+                                errorMessage?.let { ErrorStateCard(message = it) }
+
+                                Button(
+                                    onClick = { triggerVerifyOtp() },
+                                    enabled = !isVerifyingOtp && !isSendingOtp && otpExpiresRemainingSeconds > 0,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(54.dp)
+                                        .testTag("verify_otp_button"),
+                                    shape = MaterialTheme.shapes.medium,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = CampusCyan,
+                                        contentColor = CampusNavyDeep
+                                    )
+                                ) {
+                                    if (isVerifyingOtp) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(22.dp),
+                                            color = CampusNavyDeep,
+                                            strokeWidth = 2.5.dp
+                                        )
+                                    } else {
+                                        Text(
+                                            "Verify & Continue",
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
 
-                Column(modifier = Modifier.padding(top = 24.dp)) {
-                    errorMessage?.let {
-                        ErrorStateCard(message = it)
-                        Spacer(modifier = Modifier.height(8.dp))
-                    }
-                    GoogleSignInButton(
-                        onAuthSuccess = {
-                            errorMessage = null
-                            onAuthSuccess()
-                        },
-                        onAuthError = { errorMessage = it }
+                Spacer(modifier = Modifier.height(16.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.VerifiedUser,
+                        contentDescription = null,
+                        tint = CampusCyan,
+                        modifier = Modifier.size(16.dp)
                     )
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "Sign in securely with Google, then complete your Student or Faculty college verification.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        text = "MITS Gwalior Verified Campus Access",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = CampusTextSecondaryDark
                     )
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun FeatureRow(icon: ImageVector, title: String, subtitle: String) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(MaterialTheme.shapes.medium)
-            .background(MaterialTheme.colorScheme.surface)
-            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f), MaterialTheme.shapes.medium)
-            .padding(14.dp),
-        verticalAlignment = Alignment.Top
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.secondary,
-            modifier = Modifier.size(22.dp)
-        )
-        Spacer(modifier = Modifier.width(12.dp))
-        Column {
-            Text(text = title, style = MaterialTheme.typography.titleSmall)
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
         }
     }
 }
@@ -240,52 +652,96 @@ fun OnboardingScreen(
     colleges: List<CollegeInfo>,
     onSubmit: (
         username: String,
-        realName: String,
-        collegeEmail: String,
-        collegeEmailVerified: Boolean,
-        accountType: AccountType,
+        fullName: String,
+        verifiedCollegeEmail: String,
         college: CollegeInfo,
         branch: String,
         department: String,
         semester: String,
         enrollmentNumber: String,
-        facultyDesignation: String,
+        facultyId: String,
+        designation: String,
+        croppedProfileFile: File?,
         onDone: (Result<Unit>) -> Unit
     ) -> Unit,
     onSignOut: () -> Unit
 ) {
+    val context = LocalContext.current
     val authUser = Firebase.auth.currentUser
     val availableColleges = colleges.ifEmpty { CollegeCatalog.defaultColleges }
     var selectedCollege by remember(availableColleges) { mutableStateOf(availableColleges.first()) }
     var collegeMenuExpanded by remember { mutableStateOf(false) }
 
-    var username by remember {
+    var verifiedCollegeEmail by remember {
         mutableStateOf(
-            authUser?.email?.substringBefore("@")?.replace(Regex("[^a-zA-Z0-9._]"), "_")?.take(24) ?: ""
+            authUser?.email?.takeIf { it.isNotBlank() }
+                ?: EmailOtpAuthClient.lastVerifiedEmail.orEmpty()
         )
     }
-    var realName by remember { mutableStateOf(authUser?.displayName ?: "") }
-    var collegeEmail by remember { mutableStateOf(authUser?.email ?: "") }
-    var accountType by remember { mutableStateOf(AccountType.STUDENT) }
 
+    LaunchedEffect(authUser?.uid) {
+        val resolved = EmailOtpAuthClient.resolveAuthenticatedCollegeEmail(authUser)
+        if (resolved.isNotBlank()) {
+            verifiedCollegeEmail = resolved
+        }
+    }
+
+    val resolvedRole = remember(verifiedCollegeEmail) {
+        DomainRolePolicy.resolveForEmail(verifiedCollegeEmail)
+    }
+    val accountType = resolvedRole?.accountType
+        ?: EmailOtpAuthClient.lastVerifiedRole
+        ?: AccountType.STUDENT
+
+    var username by remember {
+        mutableStateOf(
+            verifiedCollegeEmail.substringBefore("@").replace(Regex("[^a-zA-Z0-9._]"), "_").take(24)
+        )
+    }
+    var fullName by remember { mutableStateOf("") }
     var branch by remember(selectedCollege) { mutableStateOf(selectedCollege.branches.firstOrNull() ?: "Computer Science") }
     var branchExpanded by remember { mutableStateOf(false) }
     var department by remember(selectedCollege) { mutableStateOf(selectedCollege.departments.firstOrNull() ?: "CSE") }
-    var semester by remember { mutableStateOf("Sem 6") }
+    var departmentExpanded by remember { mutableStateOf(false) }
+    var semester by remember { mutableStateOf("Sem 1") }
     var enrollmentNumber by remember { mutableStateOf("") }
-    var facultyDesignation by remember { mutableStateOf("Assistant Professor") }
+    var facultyId by remember { mutableStateOf("") }
+    var designation by remember { mutableStateOf("Assistant Professor") }
+
+    var pendingCropUri by remember { mutableStateOf<Uri?>(null) }
+    var croppedProfileFile by remember { mutableStateOf<File?>(null) }
+    var pendingCameraCapture by remember { mutableStateOf<Pair<Uri, File>?>(null) }
 
     var errorText by remember { mutableStateOf<String?>(null) }
     var isSubmitting by remember { mutableStateOf(false) }
 
-    val domainApproved = remember(collegeEmail, selectedCollege) {
-        CollegeCatalog.isApprovedDomain(collegeEmail, selectedCollege)
-    }
+    val galleryLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+        onResult = { uri ->
+            if (uri != null) {
+                pendingCropUri = uri
+            }
+        }
+    )
+
+    val cameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture(),
+        onResult = { captured ->
+            val capture = pendingCameraCapture
+            pendingCameraCapture = null
+            if (captured && capture != null) {
+                pendingCropUri = capture.first
+            } else {
+                capture?.second?.let { runCatching { it.delete() } }
+            }
+        }
+    )
 
     Scaffold(
         modifier = Modifier
             .fillMaxSize()
-            .statusBarsPadding(),
+            .statusBarsPadding()
+            .imePadding(),
         containerColor = MaterialTheme.colorScheme.background
     ) { innerPadding ->
         Box(
@@ -311,9 +767,9 @@ fun OnboardingScreen(
                         CampusLogoMark(size = 38.dp)
                         Spacer(modifier = Modifier.width(10.dp))
                         Column {
-                            Text("Campus Verification", style = MaterialTheme.typography.titleLarge)
+                            Text("Complete Profile", style = MaterialTheme.typography.titleLarge)
                             Text(
-                                "Complete your verified identity",
+                                if (accountType == AccountType.FACULTY) "MITS Faculty Verification" else "MITS Student Verification",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -324,39 +780,112 @@ fun OnboardingScreen(
                     }
                 }
 
+                // Verified email & domain-locked role summary
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f))
                 ) {
                     Row(
-                        modifier = Modifier.padding(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Icon(Icons.Default.Lock, contentDescription = null, tint = CampusNavy)
-                        Text(
-                            "Your real name is hidden by default. Your @username is your primary CampusOne identity.",
-                            style = MaterialTheme.typography.bodySmall
+                        Icon(
+                            imageVector = if (accountType == AccountType.FACULTY) Icons.Default.Badge else Icons.Default.School,
+                            contentDescription = null,
+                            tint = CampusCyan
                         )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = verifiedCollegeEmail.ifBlank { "Verified College Email" },
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Text(
+                                text = "Role: ${DomainRolePolicy.roleLabel(accountType)} • Real name is private by default",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Icon(Icons.Default.Lock, contentDescription = "Locked by verified domain", tint = CampusCyan)
                     }
                 }
 
-                // Account Type Selector (Only Student or Faculty; Admin cannot be self-assigned)
-                Text("Account Type", style = MaterialTheme.typography.titleSmall)
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    FilterChip(
-                        selected = accountType == AccountType.STUDENT,
-                        onClick = { accountType = AccountType.STUDENT },
-                        label = { Text("Student") },
-                        leadingIcon = { Icon(Icons.Default.School, contentDescription = null) },
-                        modifier = Modifier.testTag("account_type_student")
-                    )
-                    FilterChip(
-                        selected = accountType == AccountType.FACULTY,
-                        onClick = { accountType = AccountType.FACULTY },
-                        label = { Text("Faculty") },
-                        leadingIcon = { Icon(Icons.Default.Badge, contentDescription = null) },
-                        modifier = Modifier.testTag("account_type_faculty")
-                    )
+                // Optional Profile Photo Upload
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Box(modifier = Modifier.size(72.dp)) {
+                        val dpFile = croppedProfileFile
+                        if (dpFile != null && dpFile.exists()) {
+                            AsyncImage(
+                                model = dpFile,
+                                contentDescription = "Selected profile picture",
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clip(CircleShape),
+                                contentScale = ContentScale.Crop
+                            )
+                            IconButton(
+                                onClick = {
+                                    runCatching { dpFile.delete() }
+                                    croppedProfileFile = null
+                                },
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .size(24.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.error)
+                            ) {
+                                Icon(Icons.Default.Close, contentDescription = "Remove photo", tint = Color.White, modifier = Modifier.size(14.dp))
+                            }
+                        } else {
+                            CampusAvatar(
+                                username = username.ifBlank { "C1" },
+                                size = 72.dp,
+                                isFaculty = accountType == AccountType.FACULTY
+                            )
+                        }
+                    }
+
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Profile Picture (Optional)", style = MaterialTheme.typography.titleSmall)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = {
+                                    galleryLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                }
+                            ) {
+                                Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Gallery")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    runCatching {
+                                        val capture = ChatFileManager.createCameraPhotoCapture(context)
+                                        pendingCameraCapture = capture
+                                        cameraLauncher.launch(capture.first)
+                                    }.onFailure { err ->
+                                        pendingCameraCapture = null
+                                        errorText = if (err is ActivityNotFoundException) {
+                                            "No camera app available on this device."
+                                        } else {
+                                            err.message ?: "Unable to open camera."
+                                        }
+                                    }
+                                }
+                            ) {
+                                Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Camera")
+                            }
+                        }
+                    }
                 }
 
                 OutlinedTextField(
@@ -373,17 +902,17 @@ fun OnboardingScreen(
                 )
 
                 OutlinedTextField(
-                    value = realName,
-                    onValueChange = { realName = it.take(80) },
-                    label = { Text("Real Name (private by default)") },
+                    value = fullName,
+                    onValueChange = { fullName = it.take(80) },
+                    label = { Text("Full Name (private by default)") },
                     leadingIcon = { Icon(Icons.Default.Person, contentDescription = null) },
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
                     singleLine = true,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("onboarding_realname_input")
+                        .testTag("onboarding_full_name_input")
                 )
 
-                // College Picker
                 ExposedDropdownMenuBox(
                     expanded = collegeMenuExpanded,
                     onExpandedChange = { collegeMenuExpanded = !collegeMenuExpanded }
@@ -392,7 +921,7 @@ fun OnboardingScreen(
                         value = "${selectedCollege.shortName} — ${selectedCollege.name}",
                         onValueChange = {},
                         readOnly = true,
-                        label = { Text("Approved College") },
+                        label = { Text("Institution") },
                         trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = collegeMenuExpanded) },
                         modifier = Modifier
                             .fillMaxWidth()
@@ -416,62 +945,38 @@ fun OnboardingScreen(
                     }
                 }
 
-                OutlinedTextField(
-                    value = collegeEmail,
-                    onValueChange = { collegeEmail = it.trim().take(120) },
-                    label = { Text("College Email ID") },
-                    leadingIcon = { Icon(Icons.Default.Email, contentDescription = null) },
-                    supportingText = {
-                        val domainsText = selectedCollege.domains.joinToString(", ") { "@$it" }
-                        Text(
-                            if (domainApproved) "Approved institutional domain matched ($domainsText)"
-                            else "Approved domains for ${selectedCollege.shortName}: $domainsText. Other emails enter Pending Verification."
-                        )
-                    },
-                    trailingIcon = {
-                        if (domainApproved) {
-                            Icon(Icons.Default.CheckCircle, contentDescription = "Approved domain", tint = CampusCyan)
-                        }
-                    },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("onboarding_email_input")
-                )
-
-                // Branch Dropdown
-                ExposedDropdownMenuBox(
-                    expanded = branchExpanded,
-                    onExpandedChange = { branchExpanded = !branchExpanded }
-                ) {
-                    OutlinedTextField(
-                        value = branch,
-                        onValueChange = {},
-                        readOnly = true,
-                        label = { Text(if (accountType == AccountType.STUDENT) "Branch" else "Department") },
-                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = branchExpanded) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .menuAnchor(MenuAnchorType.PrimaryNotEditable)
-                    )
-                    ExposedDropdownMenu(
+                if (accountType == AccountType.STUDENT) {
+                    ExposedDropdownMenuBox(
                         expanded = branchExpanded,
-                        onDismissRequest = { branchExpanded = false }
+                        onExpandedChange = { branchExpanded = !branchExpanded }
                     ) {
-                        selectedCollege.branches.forEachIndexed { idx, b ->
-                            DropdownMenuItem(
-                                text = { Text(b) },
-                                onClick = {
-                                    branch = b
-                                    department = selectedCollege.departments.getOrElse(idx) { b }
-                                    branchExpanded = false
-                                }
-                            )
+                        OutlinedTextField(
+                            value = branch,
+                            onValueChange = {},
+                            readOnly = true,
+                            label = { Text("Branch") },
+                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = branchExpanded) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                        )
+                        ExposedDropdownMenu(
+                            expanded = branchExpanded,
+                            onDismissRequest = { branchExpanded = false }
+                        ) {
+                            selectedCollege.branches.forEachIndexed { idx, b ->
+                                DropdownMenuItem(
+                                    text = { Text(b) },
+                                    onClick = {
+                                        branch = b
+                                        department = selectedCollege.departments.getOrElse(idx) { b }
+                                        branchExpanded = false
+                                    }
+                                )
+                            }
                         }
                     }
-                }
 
-                if (accountType == AccountType.STUDENT) {
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         OutlinedTextField(
                             value = enrollmentNumber,
@@ -486,18 +991,61 @@ fun OnboardingScreen(
                         OutlinedTextField(
                             value = semester,
                             onValueChange = { semester = it.take(30) },
-                            label = { Text("Semester / Year") },
+                            label = { Text("Year / Semester") },
                             singleLine = true,
                             modifier = Modifier.weight(1f)
                         )
                     }
                 } else {
+                    ExposedDropdownMenuBox(
+                        expanded = departmentExpanded,
+                        onExpandedChange = { departmentExpanded = !departmentExpanded }
+                    ) {
+                        OutlinedTextField(
+                            value = department,
+                            onValueChange = {},
+                            readOnly = true,
+                            label = { Text("Department") },
+                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = departmentExpanded) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                        )
+                        ExposedDropdownMenu(
+                            expanded = departmentExpanded,
+                            onDismissRequest = { departmentExpanded = false }
+                        ) {
+                            selectedCollege.departments.forEachIndexed { idx, dept ->
+                                DropdownMenuItem(
+                                    text = { Text(dept) },
+                                    onClick = {
+                                        department = dept
+                                        branch = selectedCollege.branches.getOrElse(idx) { dept }
+                                        departmentExpanded = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+
                     OutlinedTextField(
-                        value = facultyDesignation,
-                        onValueChange = { facultyDesignation = it.take(60) },
-                        label = { Text("Faculty Designation") },
+                        value = facultyId,
+                        onValueChange = { facultyId = it.uppercase().take(40) },
+                        label = { Text("Faculty ID") },
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("onboarding_faculty_id_input")
+                    )
+
+                    OutlinedTextField(
+                        value = designation,
+                        onValueChange = { designation = it.take(60) },
+                        label = { Text("Designation") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("onboarding_designation_input")
                     )
                 }
 
@@ -506,27 +1054,35 @@ fun OnboardingScreen(
                 Button(
                     onClick = {
                         when {
-                            username.length < 3 -> errorText = "Username must be at least 3 characters."
-                            realName.isBlank() -> errorText = "Please enter your real name for verification."
-                            !collegeEmail.contains("@") -> errorText = "Enter a valid college email ID."
+                            verifiedCollegeEmail.isBlank() || resolvedRole == null ->
+                                errorText = "Verified college email missing. Switch account and sign in again."
+                            username.length < 3 ->
+                                errorText = "Username must be at least 3 characters."
+                            fullName.isBlank() ->
+                                errorText = "Please enter your full name for campus verification."
                             accountType == AccountType.STUDENT && enrollmentNumber.isBlank() ->
-                                errorText = "Enrollment number is required for student verification."
+                                errorText = "Enrollment number is required for student accounts."
+                            accountType == AccountType.STUDENT && semester.isBlank() ->
+                                errorText = "Year / Semester is required for student accounts."
+                            accountType == AccountType.FACULTY && facultyId.isBlank() ->
+                                errorText = "Faculty ID is required for faculty accounts."
+                            accountType == AccountType.FACULTY && designation.isBlank() ->
+                                errorText = "Designation is required for faculty accounts."
                             else -> {
                                 errorText = null
                                 isSubmitting = true
-                                val googleMatches = authUser?.email.equals(collegeEmail, ignoreCase = true)
                                 onSubmit(
                                     username,
-                                    realName,
-                                    collegeEmail,
-                                    domainApproved && googleMatches && (authUser?.isEmailVerified == true),
-                                    accountType,
+                                    fullName,
+                                    verifiedCollegeEmail,
                                     selectedCollege,
                                     branch,
                                     department,
                                     semester,
                                     enrollmentNumber,
-                                    facultyDesignation
+                                    facultyId,
+                                    designation,
+                                    croppedProfileFile
                                 ) { res ->
                                     isSubmitting = false
                                     res.onFailure { e -> errorText = e.localizedMessage ?: "Registration failed" }
@@ -554,5 +1110,21 @@ fun OnboardingScreen(
                 Spacer(modifier = Modifier.height(24.dp))
             }
         }
+    }
+
+    pendingCropUri?.let { uri ->
+        GroupAvatarCropDialog(
+            sourceUri = uri,
+            onCancel = { pendingCropUri = null },
+            onSaved = { file ->
+                croppedProfileFile?.let { prev -> runCatching { prev.delete() } }
+                croppedProfileFile = file
+                pendingCropUri = null
+            },
+            onError = { msg ->
+                errorText = msg
+                pendingCropUri = null
+            }
+        )
     }
 }

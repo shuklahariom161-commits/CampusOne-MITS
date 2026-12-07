@@ -138,7 +138,12 @@ internal fun StatusViewerDialog(
     onDismiss: () -> Unit
 ) {
     val statuses = remember(statusIds, allVisibleStatuses) {
-        statusIds.mapNotNull { id -> allVisibleStatuses.firstOrNull { it.id == id } }
+        val nowMs = System.currentTimeMillis()
+        statusIds.mapNotNull { id ->
+            allVisibleStatuses.firstOrNull { st ->
+                st.id == id && (st.expiresAt?.toDate()?.time ?: Long.MAX_VALUE) > nowMs
+            }
+        }
     }
     LaunchedEffect(statuses.isEmpty()) {
         if (statuses.isEmpty()) onDismiss()

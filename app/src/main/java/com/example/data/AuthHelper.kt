@@ -1,47 +1,15 @@
 package com.example.data
 
-import android.app.Activity
-import android.content.Context
 import android.util.Log
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Login
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.unit.dp
-import androidx.credentials.ClearCredentialStateRequest
-import androidx.credentials.CredentialManager
-import androidx.credentials.CustomCredential
-import androidx.credentials.GetCredentialRequest
-import androidx.credentials.exceptions.GetCredentialCancellationException
-import com.example.R
-import com.google.android.libraries.identity.googleid.GetGoogleIdOption
-import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
-import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
-import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
+import com.example.BuildConfig
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.FirebaseUser
-import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -49,6 +17,17 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
+import java.net.ConnectException
+import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
+import java.net.URI
+import java.net.URL
+import java.net.UnknownHostException
+import javax.net.ssl.SSLException
 
 fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
     val listener = FirebaseAuth.AuthStateListener { auth ->
@@ -58,163 +37,324 @@ fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
     awaitClose { removeAuthStateListener(listener) }
 }
 
-fun attemptAutoSignIn(
-    context: Context,
-    credentialManager: CredentialManager,
-    onAuthSuccess: () -> Unit,
-    onUnauthenticated: () -> Unit,
-    scope: CoroutineScope
-) {
-    if (Firebase.auth.currentUser != null) {
-        onAuthSuccess()
-        return
-    }
-    val clientId = try {
-        context.getString(R.string.default_web_client_id)
-    } catch (_: Exception) {
-        onUnauthenticated()
-        return
-    }
-    val googleIdOption = GetGoogleIdOption.Builder()
-        .setFilterByAuthorizedAccounts(true)
-        .setServerClientId(clientId)
-        .setAutoSelectEnabled(true)
-        .build()
-    val request = GetCredentialRequest.Builder()
-        .addCredentialOption(googleIdOption)
-        .build()
-    scope.launch {
-        try {
-            val cred = credentialManager.getCredential(context, request).credential
-            if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-                val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-                Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
-                onAuthSuccess()
-            } else {
-                onUnauthenticated()
-            }
-        } catch (_: Exception) {
-            onUnauthenticated()
-        }
-    }
-}
+data class SendOtpResponse(
+    val email: String,
+    val role: AccountType,
+    val collegeId: String,
+    val cooldownSeconds: Int,
+    val expiresInSeconds: Int,
+    val message: String
+)
 
-fun onGoogleSignInClicked(
-    context: Context,
-    credentialManager: CredentialManager,
-    onAuthSuccess: () -> Unit,
-    onAuthError: (String) -> Unit,
-    scope: CoroutineScope,
-    onAuthCancelled: () -> Unit = {}
-) {
-    val clientId = try {
-        context.getString(R.string.default_web_client_id)
-    } catch (_: Exception) {
-        onAuthError("Google Sign-In configuration missing: default_web_client_id not found")
-        return
+data class VerifyOtpResponse(
+    val uid: String,
+    val email: String,
+    val role: AccountType,
+    val collegeId: String,
+    val isExistingProfile: Boolean
+)
+
+class OtpBackendException(
+    val code: String,
+    override val message: String,
+    val retryAfterSeconds: Int? = null,
+    val attemptsRemaining: Int? = null
+) : Exception(message)
+
+object EmailOtpAuthClient {
+    private const val TAG = "EmailOtpAuthClient"
+
+    @Volatile
+    var lastVerifiedEmail: String? = null
+        private set
+
+    @Volatile
+    var lastVerifiedRole: AccountType? = null
+        private set
+
+    internal fun resolveFunctionsBaseUri(
+        raw: String? = runCatching { BuildConfig.OTP_FUNCTIONS_BASE_URI }.getOrNull()
+    ): Result<String> {
+        val trimmed = raw?.trim()?.trimEnd('/').orEmpty()
+        if (trimmed.isBlank()) {
+            return Result.failure(
+                OtpBackendException(
+                    code = "BACKEND_NOT_CONFIGURED",
+                    message = "OTP backend URI is not configured. Deploy functions/ to Firebase and set OTP_FUNCTIONS_BASE_URI in Google AI Studio Secrets."
+                )
+            )
+        }
+        val lower = trimmed.lowercase()
+        if (lower.contains("your_") || lower.contains("change_me") || lower.contains("example.com") || lower.contains("<")) {
+            return Result.failure(
+                OtpBackendException(
+                    code = "BACKEND_NOT_CONFIGURED",
+                    message = "OTP_FUNCTIONS_BASE_URI still contains a placeholder value. Set your deployed Firebase Functions URI in Google AI Studio Secrets."
+                )
+            )
+        }
+        val parsedUri = runCatching { URI(trimmed) }.getOrNull()
+        val scheme = parsedUri?.scheme?.lowercase().orEmpty()
+        val host = parsedUri?.host?.lowercase().orEmpty()
+        val isLocalEmulator = scheme == "http" && (host == "10.0.2.2" || host == "127.0.0.1" || host == "localhost")
+        if (parsedUri == null || host.isBlank() || (scheme != "https" && !isLocalEmulator)) {
+            return Result.failure(
+                OtpBackendException(
+                    code = "INVALID_BACKEND_URI",
+                    message = "OTP_FUNCTIONS_BASE_URI must be a valid HTTPS Cloud Functions base URL."
+                )
+            )
+        }
+        return Result.success(trimmed)
     }
-    val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
-    val request = GetCredentialRequest.Builder()
-        .addCredentialOption(signInOption)
-        .build()
-    scope.launch {
+
+    suspend fun sendEmailOtp(emailRaw: String): Result<SendOtpResponse> = withContext(Dispatchers.IO) {
         try {
-            val activity = context as? Activity
-                ?: throw IllegalStateException("Activity context required for Google Sign-In")
-            val cred = credentialManager.getCredential(activity, request).credential
-            if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-                val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-                Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
-                onAuthSuccess()
-            } else {
-                onAuthError("Unexpected credential type")
+            val normalized = DomainRolePolicy.normalizeEmail(emailRaw)
+            if (!DomainRolePolicy.isValidEmailFormat(normalized)) {
+                return@withContext Result.failure(
+                    OtpBackendException("INVALID_EMAIL", "Please enter a valid college email address.")
+                )
             }
-        } catch (e: GetCredentialCancellationException) {
-            Log.w("Auth", "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
-            onAuthCancelled()
+            if (DomainRolePolicy.resolveForEmail(normalized) == null) {
+                return@withContext Result.failure(
+                    OtpBackendException(
+                        "UNAUTHORIZED_DOMAIN",
+                        "Unauthorized email domain. Use @mitsgwl.ac.in (Student) or @mitsgwalior.in (Faculty)."
+                    )
+                )
+            }
+
+            val baseUri = resolveFunctionsBaseUri().getOrElse { err ->
+                return@withContext Result.failure(err)
+            }
+            val json = postJson(
+                baseUri = baseUri,
+                endpointPath = "sendEmailOtp",
+                body = JSONObject().put("email", normalized)
+            )
+            val role = safeEnumValue(json.optString("role"), AccountType.STUDENT)
+            Result.success(
+                SendOtpResponse(
+                    email = json.optString("email", normalized),
+                    role = role,
+                    collegeId = json.optString("collegeId", DomainRolePolicy.MITS_COLLEGE_ID),
+                    cooldownSeconds = json.optInt("cooldownSeconds", 60),
+                    expiresInSeconds = json.optInt("expiresInSeconds", 300),
+                    message = json.optString("message", "Verification code sent to your college email.")
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: OtpBackendException) {
+            Result.failure(e)
         } catch (e: Exception) {
-            Log.e("Auth", "Google Sign-In failed", e)
-            onAuthError(e.localizedMessage ?: "Sign in failed")
+            Log.e(TAG, "sendEmailOtp failed", e)
+            Result.failure(mapNetworkException(e))
         }
     }
-}
 
-@Composable
-fun GoogleSignInButton(
-    onAuthSuccess: () -> Unit,
-    onAuthError: (String) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
-    var isLoading by remember { mutableStateOf(false) }
+    suspend fun verifyEmailOtp(emailRaw: String, otpRaw: String): Result<VerifyOtpResponse> = withContext(Dispatchers.IO) {
+        try {
+            val normalized = DomainRolePolicy.normalizeEmail(emailRaw)
+            val otp = otpRaw.trim()
+            if (DomainRolePolicy.resolveForEmail(normalized) == null) {
+                return@withContext Result.failure(
+                    OtpBackendException(
+                        "UNAUTHORIZED_DOMAIN",
+                        "Unauthorized email domain. Use @mitsgwl.ac.in (Student) or @mitsgwalior.in (Faculty)."
+                    )
+                )
+            }
+            if (!otp.matches(Regex("^\\d{6}$"))) {
+                return@withContext Result.failure(
+                    OtpBackendException("INVALID_OTP_FORMAT", "Please enter all 6 digits of your verification code.")
+                )
+            }
 
-    Button(
-        onClick = {
-            isLoading = true
-            onGoogleSignInClicked(
-                context = context,
-                credentialManager = credentialManager,
-                onAuthSuccess = {
-                    isLoading = false
-                    onAuthSuccess()
-                },
-                onAuthError = { msg ->
-                    isLoading = false
-                    onAuthError(msg)
-                },
-                scope = scope,
-                onAuthCancelled = {
-                    isLoading = false
+            val baseUri = resolveFunctionsBaseUri().getOrElse { err ->
+                return@withContext Result.failure(err)
+            }
+            val json = postJson(
+                baseUri = baseUri,
+                endpointPath = "verifyEmailOtp",
+                body = JSONObject()
+                    .put("email", normalized)
+                    .put("otp", otp)
+            )
+
+            val customToken = json.optString("customToken")
+            if (customToken.isBlank()) {
+                return@withContext Result.failure(
+                    OtpBackendException("INVALID_RESPONSE", "Authentication token was missing from server response.")
+                )
+            }
+
+            Firebase.auth.signInWithCustomToken(customToken).await()
+            val role = safeEnumValue(json.optString("role"), AccountType.STUDENT)
+            val verifiedEmail = json.optString("email", normalized)
+            lastVerifiedEmail = verifiedEmail
+            lastVerifiedRole = role
+
+            Result.success(
+                VerifyOtpResponse(
+                    uid = json.optString("uid"),
+                    email = verifiedEmail,
+                    role = role,
+                    collegeId = json.optString("collegeId", DomainRolePolicy.MITS_COLLEGE_ID),
+                    isExistingProfile = json.optBoolean("isExistingProfile", false)
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: OtpBackendException) {
+            Result.failure(e)
+        } catch (e: FirebaseAuthException) {
+            Log.e(TAG, "Firebase custom token sign-in failed", e)
+            Result.failure(
+                OtpBackendException(
+                    "AUTH_TOKEN_ERROR",
+                    e.localizedMessage ?: "OTP verified, but Firebase sign-in failed. Verify project configuration."
+                )
+            )
+        } catch (e: Exception) {
+            Log.e(TAG, "verifyEmailOtp failed", e)
+            Result.failure(mapNetworkException(e))
+        }
+    }
+
+    suspend fun resolveAuthenticatedCollegeEmail(user: FirebaseUser?): String {
+        val direct = user?.email?.trim().orEmpty()
+        if (direct.isNotBlank()) return direct
+        val cached = lastVerifiedEmail?.trim().orEmpty()
+        if (cached.isNotBlank()) return cached
+        val claimEmail = runCatching {
+            val tokenResult = user?.getIdToken(false)?.await()
+            (tokenResult?.claims?.get("collegeEmail") as? String)
+                ?: (tokenResult?.claims?.get("email") as? String)
+        }.getOrNull().orEmpty()
+        return claimEmail.trim()
+    }
+
+    internal fun parseBackendError(
+        httpStatus: Int,
+        baseUri: String,
+        rawBody: String
+    ): OtpBackendException {
+        if (httpStatus == 404) {
+            return OtpBackendException(
+                code = "BACKEND_NOT_DEPLOYED",
+                message = "Email OTP Cloud Functions are not deployed at $baseUri yet. Deploy functions/ to Firebase (us-central1) and check OTP_FUNCTIONS_BASE_URI in Google AI Studio Secrets."
+            )
+        }
+
+        val parsed = runCatching { JSONObject(rawBody) }.getOrNull()
+        val errCode = parsed?.optString("code")?.takeIf { it.isNotBlank() }
+            ?: parsed?.optString("error")?.takeIf { it.isNotBlank() }
+            ?: "HTTP_$httpStatus"
+        val rawMsg = parsed?.optString("message")?.trim().orEmpty()
+
+        val friendlyMessage = when {
+            errCode == "EMAIL_NOT_CONFIGURED" || (httpStatus == 503 && rawMsg.isBlank()) ->
+                rawMsg.ifBlank {
+                    "OTP email delivery is not configured on Firebase Functions yet. Set RESEND_API_KEY or SMTP credentials in functions/.env and redeploy."
                 }
-            )
-        },
-        enabled = !isLoading,
-        modifier = modifier
-            .fillMaxWidth()
-            .height(54.dp)
-            .testTag("google_sign_in_button"),
-        shape = MaterialTheme.shapes.medium,
-        colors = ButtonDefaults.buttonColors(
-            containerColor = MaterialTheme.colorScheme.secondary,
-            contentColor = MaterialTheme.colorScheme.onSecondary
+            errCode == "EMAIL_PROVIDER_ERROR" || errCode == "EMAIL_DELIVERY_FAILED" || httpStatus == 502 ->
+                rawMsg.ifBlank {
+                    "The email provider rejected or failed to deliver the verification code. Check your sender address and provider credentials in functions/.env."
+                }
+            httpStatus >= 500 ->
+                rawMsg.ifBlank {
+                    "OTP authentication server returned HTTP $httpStatus. Check Firebase Functions logs and try again."
+                }
+            else ->
+                rawMsg.ifBlank {
+                    "Server returned HTTP $httpStatus while processing OTP request."
+                }
+        }
+
+        val retryAfter = if (parsed?.has("retryAfterSeconds") == true) {
+            parsed.optInt("retryAfterSeconds")
+        } else null
+        val attemptsLeft = if (parsed?.has("attemptsRemaining") == true) {
+            parsed.optInt("attemptsRemaining")
+        } else null
+
+        return OtpBackendException(
+            code = errCode,
+            message = friendlyMessage,
+            retryAfterSeconds = retryAfter,
+            attemptsRemaining = attemptsLeft
         )
-    ) {
-        if (isLoading) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(22.dp),
-                color = MaterialTheme.colorScheme.onSecondary,
-                strokeWidth = 2.5.dp
+    }
+
+    internal fun mapNetworkException(e: Exception): OtpBackendException {
+        return when (e) {
+            is UnknownHostException -> OtpBackendException(
+                code = "NETWORK_UNREACHABLE",
+                message = "Cannot reach the OTP backend server. Check your internet connection or verify OTP_FUNCTIONS_BASE_URI in Google AI Studio Secrets."
             )
-        } else {
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.Login,
-                contentDescription = null,
-                modifier = Modifier.size(20.dp)
+            is SocketTimeoutException -> OtpBackendException(
+                code = "NETWORK_TIMEOUT",
+                message = "The OTP verification server took too long to respond. Please check your connection and try again."
             )
-            Spacer(modifier = Modifier.width(10.dp))
-            Text(
-                text = "Sign in with Google",
-                style = MaterialTheme.typography.titleSmall
+            is ConnectException -> OtpBackendException(
+                code = "CONNECTION_FAILED",
+                message = "Could not connect to the OTP backend server. Verify OTP_FUNCTIONS_BASE_URI in Google AI Studio Secrets."
             )
+            is SSLException -> OtpBackendException(
+                code = "SSL_ERROR",
+                message = "Secure HTTPS connection to the OTP backend failed. Verify OTP_FUNCTIONS_BASE_URI."
+            )
+            else -> OtpBackendException(
+                code = "NETWORK_ERROR",
+                message = e.message?.takeIf { it.isNotBlank() }
+                    ?: "Unable to connect to OTP verification service."
+            )
+        }
+    }
+
+    private fun postJson(baseUri: String, endpointPath: String, body: JSONObject): JSONObject {
+        val urlStr = "${baseUri.trimEnd('/')}/$endpointPath"
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 15_000
+            readTimeout = 20_000
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            setRequestProperty("Accept", "application/json")
+        }
+        try {
+            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
+                writer.write(body.toString())
+                writer.flush()
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val rawText = stream?.use { input ->
+                BufferedReader(InputStreamReader(input, Charsets.UTF_8)).readText()
+            }.orEmpty()
+
+            if (code in 200..299) {
+                return if (rawText.isBlank()) JSONObject() else JSONObject(rawText)
+            }
+
+            throw parseBackendError(httpStatus = code, baseUri = baseUri, rawBody = rawText)
+        } finally {
+            conn.disconnect()
         }
     }
 }
 
 fun signOutUser(
-    credentialManager: CredentialManager,
     scope: CoroutineScope,
     onSignOutComplete: () -> Unit = {}
 ) {
     scope.launch {
         withContext(NonCancellable) {
             try {
-                credentialManager.clearCredentialState(ClearCredentialStateRequest())
-            } catch (e: Exception) {
-                Log.w("Auth", "Failed to clear credential state: ${e.message}")
-            } finally {
                 Firebase.auth.signOut()
+            } finally {
                 onSignOutComplete()
             }
         }

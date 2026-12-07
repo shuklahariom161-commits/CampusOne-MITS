@@ -1,0 +1,16 @@
+{
+  "name": "campusone-otp-functions",
+  "description": "Firebase Cloud Functions for CampusOne Email OTP Authentication",
+  "engines": {
+    "node": "20"
+  },
+  "main": "index.js",
+  "scripts": {
+    "test": "node --test otpCore.test.js"
+  },
+  "dependencies": {
+    "firebase-admin": "^13.0.1",
+    "firebase-functions": "^6.1.0",
+    "nodemailer": "^6.9.16"
+  }
+}

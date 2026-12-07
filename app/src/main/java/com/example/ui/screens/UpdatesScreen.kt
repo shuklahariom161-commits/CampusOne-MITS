@@ -8,6 +8,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -25,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.Image
@@ -73,10 +76,13 @@ import com.example.data.DirectoryProfile
 import com.example.data.MediaUtils
 import com.example.data.StatusAudience
 import com.example.data.StatusMediaType
+import com.example.data.StatusPrivacyPolicy
 import com.example.data.StatusReaction
 import com.example.data.StatusReactionType
 import com.example.data.StatusView
 import com.example.data.UserAccount
+import com.example.data.UserConnections
+import com.example.data.isFacultyAccount
 import com.example.ui.components.CampusAvatar
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.LoadingSkeletonList
@@ -84,6 +90,7 @@ import com.example.ui.components.OfficialAnnouncementPill
 import com.example.ui.components.formatRemainingExpiry
 import com.example.ui.components.formatStatusTimeAgo
 import com.example.ui.theme.CampusBlue
+import com.example.ui.theme.CampusCyan
 import com.example.viewmodel.UiState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -94,6 +101,7 @@ fun UpdatesTabScreen(
     statusesState: UiState<List<CampusStatus>>,
     directory: List<DirectoryProfile>,
     connections: List<ConnectionRequest>,
+    userConnections: UserConnections? = null,
     blockedUsers: List<BlockedUser>,
     ownerStatusViews: List<StatusView>,
     ownerStatusReactions: List<StatusReaction>,
@@ -101,7 +109,8 @@ fun UpdatesTabScreen(
     onPostStatus: (String, StatusAudience, AnnouncementKind, StatusMediaType, String, String?, String?) -> Unit,
     onDeleteStatus: (String) -> Unit,
     onRecordView: (CampusStatus) -> Unit,
-    onToggleReaction: (CampusStatus, StatusReactionType) -> Unit
+    onToggleReaction: (CampusStatus, StatusReactionType) -> Unit,
+    onOpenAiAssistant: () -> Unit = {}
 ) {
     var showCreateDialog by remember { mutableStateOf(false) }
     var viewingStatusIds by remember { mutableStateOf<List<String>?>(null) }
@@ -118,10 +127,10 @@ fun UpdatesTabScreen(
 
     val blockedIds = remember(blockedUsers) { blockedUsers.map { it.blockedUid }.toSet() }
     val directoryByUid = remember(directory) { directory.associateBy { it.userId } }
-    val connectedIds = remember(connections, me.userId) {
-        connections.filter { it.status == ConnectionStatus.ACCEPTED.name }
+    val connectedIds = remember(connections, userConnections, me.userId) {
+        val fromRequests = connections.filter { it.status == ConnectionStatus.ACCEPTED.name }
             .map { if (it.fromUid == me.userId) it.toUid else it.fromUid }
-            .toSet()
+        (fromRequests + userConnections?.connectedUserIds.orEmpty()).toSet()
     }
 
     Scaffold(
@@ -151,12 +160,13 @@ fun UpdatesTabScreen(
                         val expMs = st.expiresAt?.toDate()?.time ?: Long.MAX_VALUE
                         if (expMs <= nowMs) return@filter false
                         if (st.authorUid == me.userId) return@filter true
+                        val sameBranch = me.branch.isNotBlank() && st.branch == me.branch
                         when (st.audience) {
                             StatusAudience.CONNECTIONS.name -> st.authorUid in connectedIds
                             StatusAudience.BRANCH.name ->
-                                me.accountType == AccountType.STUDENT.name && st.branch == me.branch
+                                me.accountType == AccountType.STUDENT.name && sameBranch
                             StatusAudience.CONNECTIONS_AND_BRANCH.name ->
-                                st.authorUid in connectedIds || st.branch == me.branch
+                                st.authorUid in connectedIds || sameBranch
                             StatusAudience.CENTRAL.name -> true
                             else -> false
                         }
@@ -169,11 +179,11 @@ fun UpdatesTabScreen(
                 val facultyStatuses = remember(visibleStatuses, me.userId) {
                     visibleStatuses.filter { it.authorUid != me.userId && it.authorAccountType == AccountType.FACULTY.name }
                 }
-                val branchStatuses = remember(visibleStatuses, me) {
+                val branchStatuses = remember(visibleStatuses, me, connectedIds) {
                     visibleStatuses.filter {
                         it.authorUid != me.userId &&
-                            it.branch == me.branch &&
-                            it.audience != StatusAudience.CENTRAL.name
+                            it.audience != StatusAudience.CENTRAL.name &&
+                            (it.branch == me.branch || it.authorUid in connectedIds)
                     }
                 }
                 val centralStatuses = remember(visibleStatuses, me.userId) {
@@ -192,12 +202,30 @@ fun UpdatesTabScreen(
                 ) {
                     item {
                         Spacer(modifier = Modifier.height(6.dp))
-                        Text("Updates", style = MaterialTheme.typography.headlineMedium)
-                        Text(
-                            "24-hour campus statuses & official notices",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Updates", style = MaterialTheme.typography.headlineMedium)
+                                Text(
+                                    "24-hour campus statuses & official notices",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            IconButton(
+                                onClick = onOpenAiAssistant,
+                                modifier = Modifier.testTag("updates_open_campus_ai_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.AutoAwesome,
+                                    contentDescription = "CampusOne AI",
+                                    tint = CampusCyan
+                                )
+                            }
+                        }
                     }
 
                     // 1. My Status Card
@@ -522,6 +550,7 @@ private fun StatusUpdateCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CreateStatusDialog(
     me: UserAccount,
@@ -530,13 +559,13 @@ private fun CreateStatusDialog(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val defaultAudience = when (me.statusPrivacy) {
-        StatusAudience.BRANCH.name -> StatusAudience.BRANCH
-        StatusAudience.CENTRAL.name -> StatusAudience.CENTRAL
-        else -> StatusAudience.CONNECTIONS_AND_BRANCH
+    val isFaculty = me.isFacultyAccount()
+    val canPublishCentral = StatusPrivacyPolicy.canPublishCentralStatus(me)
+    val defaultAudience = remember(me.userId, me.accountType, me.verificationStatus, me.statusPrivacy) {
+        StatusPrivacyPolicy.defaultCreateAudience(me)
     }
     var text by remember { mutableStateOf("") }
-    var audience by remember { mutableStateOf(defaultAudience) }
+    var audience by remember(defaultAudience) { mutableStateOf(defaultAudience) }
     var isOfficialAnnouncement by remember { mutableStateOf(false) }
     var selectedColorHex by remember { mutableStateOf("#1D63ED") }
     var selectedMode by remember { mutableStateOf("TEXT") }
@@ -546,11 +575,17 @@ private fun CreateStatusDialog(
     var mediaHint by remember { mutableStateOf<String?>(null) }
 
     val colorChoices = listOf("#0B2545", "#1D63ED", "#7C3AED", "#DB2777", "#06B6D4", "#0F766E")
-    val audienceOptions = listOf(
-        StatusAudience.BRANCH to "Your Branch",
-        StatusAudience.CONNECTIONS_AND_BRANCH to "Connections + Branch",
-        StatusAudience.CENTRAL to "Central Status"
-    )
+    val audienceOptions = remember(isFaculty) {
+        StatusPrivacyPolicy.allowedCreateAudiences(me).map { aud ->
+            val label = when (aud) {
+                StatusAudience.CONNECTIONS -> "Connections"
+                StatusAudience.CONNECTIONS_AND_BRANCH -> "Connections + Branch"
+                StatusAudience.CENTRAL -> "Central Status"
+                StatusAudience.BRANCH -> "Your Branch"
+            }
+            aud to label
+        }
+    }
 
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
@@ -711,20 +746,35 @@ private fun CreateStatusDialog(
                 }
 
                 Text("Status Privacy", style = MaterialTheme.typography.labelMedium)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(audienceOptions) { (aud, label) ->
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    audienceOptions.forEach { (aud, label) ->
+                        val chipEnabled = aud != StatusAudience.CENTRAL || canPublishCentral
                         FilterChip(
                             selected = audience == aud,
-                            onClick = { audience = aud },
-                            label = { Text(label) }
+                            enabled = chipEnabled,
+                            onClick = { if (chipEnabled) audience = aud },
+                            label = { Text(label) },
+                            modifier = Modifier.testTag("status_privacy_${aud.name.lowercase()}")
                         )
                     }
                 }
+                if (isFaculty && !canPublishCentral) {
+                    Text(
+                        text = "Central Status unlocks once your Faculty profile is verified.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
 
-                if (me.accountType == AccountType.FACULTY.name || me.role == "ADMIN") {
+                if (canPublishCentral) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.clickable { isOfficialAnnouncement = !isOfficialAnnouncement }
+                        modifier = Modifier
+                            .clickable { isOfficialAnnouncement = !isOfficialAnnouncement }
+                            .testTag("official_announcement_toggle")
                     ) {
                         Checkbox(checked = isOfficialAnnouncement, onCheckedChange = { isOfficialAnnouncement = it })
                         Icon(Icons.Default.Campaign, contentDescription = null, modifier = Modifier.size(18.dp), tint = CampusBlue)
@@ -739,9 +789,10 @@ private fun CreateStatusDialog(
             val canPost = text.isNotBlank() || imageBase64 != null || videoBase64 != null || cleanUrl != null
             Button(
                 onClick = {
+                    val safeAudience = StatusPrivacyPolicy.sanitizeAudienceForAccount(audience, me)
                     val kind = when {
-                        isOfficialAnnouncement -> AnnouncementKind.OFFICIAL_ANNOUNCEMENT
-                        me.accountType == AccountType.FACULTY.name -> AnnouncementKind.FACULTY_PERSONAL
+                        isOfficialAnnouncement && canPublishCentral -> AnnouncementKind.OFFICIAL_ANNOUNCEMENT
+                        isFaculty -> AnnouncementKind.FACULTY_PERSONAL
                         else -> AnnouncementKind.PERSONAL
                     }
                     val (mediaType, encodedMedia, finalUrl) = when {
@@ -750,7 +801,7 @@ private fun CreateStatusDialog(
                         imageBase64 != null -> Triple(StatusMediaType.IMAGE, imageBase64, null)
                         else -> Triple(StatusMediaType.TEXT, null, null)
                     }
-                    onPost(text, audience, kind, mediaType, selectedColorHex, encodedMedia, finalUrl)
+                    onPost(text, safeAudience, kind, mediaType, selectedColorHex, encodedMedia, finalUrl)
                 },
                 enabled = canPost,
                 modifier = Modifier.testTag("post_status_button")

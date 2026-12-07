@@ -55,6 +55,21 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/directory_profiles/$(uid)).data;
     }
 
+    function hasUserDoc(uid) {
+      return exists(/databases/$(database)/documents/users/$(uid));
+    }
+
+    function userData(uid) {
+      return get(/databases/$(database)/documents/users/$(uid)).data;
+    }
+
+    function isVerifiedFaculty(uid) {
+      return hasUserDoc(uid) &&
+             userData(uid).accountType == 'FACULTY' &&
+             userData(uid).accountSuspended == false &&
+             userData(uid).verificationStatus in ['VERIFIED', 'ADMIN_VERIFIED'];
+    }
+
     function canConnectUsers(senderUid, receiverUid, collegeId) {
       return hasDirectoryProfile(senderUid) &&
              hasDirectoryProfile(receiverUid) &&
@@ -113,14 +128,55 @@ service cloud.firestore {
              data.createdAt is timestamp && data.createdAt <= request.time;
     }
 
+    function isApprovedStudentEmail(email) {
+      return email is string && email.lower().matches('^[^@\\s]+@mitsgwl\\.ac\\.in$');
+    }
+
+    function isApprovedFacultyEmail(email) {
+      return email is string && email.lower().matches('^[^@\\s]+@mitsgwalior\\.in$');
+    }
+
+    function isDomainMatchingAccountType(email, acctType) {
+      return (acctType == 'STUDENT' && isApprovedStudentEmail(email)) ||
+             (acctType == 'FACULTY' && isApprovedFacultyEmail(email));
+    }
+
+    function hasVerifiedOtpTokenForEmail(email) {
+      return isSignedIn() && (
+        ('collegeEmailVerified' in request.auth.token &&
+         request.auth.token.collegeEmailVerified == true &&
+         'collegeEmail' in request.auth.token &&
+         request.auth.token.collegeEmail is string &&
+         request.auth.token.collegeEmail.lower() == email.lower()) ||
+        ('email_verified' in request.auth.token &&
+         request.auth.token.email_verified == true &&
+         'email' in request.auth.token &&
+         request.auth.token.email is string &&
+         request.auth.token.email.lower() == email.lower())
+      );
+    }
+
+    function hasVerifiedToken() {
+      return isSignedIn() && (
+        ('collegeEmailVerified' in request.auth.token && request.auth.token.collegeEmailVerified == true) ||
+        ('email_verified' in request.auth.token && request.auth.token.email_verified == true)
+      );
+    }
+
+    function hasMatchingDomainRoleToken(acctType) {
+      return !('domainRole' in request.auth.token) || request.auth.token.domainRole == acctType;
+    }
+
     function isValidUserAccount(data) {
       return data.userId is string && data.userId.size() <= 128 &&
              data.username is string && data.username.size() >= 3 && data.username.size() <= 30 &&
              data.username.matches('^[a-zA-Z0-9._]+$') &&
              data.realName is string && data.realName.size() >= 1 && data.realName.size() <= 80 &&
+             (!('fullName' in data) || (data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 80)) &&
              data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
              data.collegeEmail is string && data.collegeEmail.size() >= 3 && data.collegeEmail.size() <= 120 &&
              data.collegeEmailVerified is bool &&
+             (!('emailVerified' in data) || data.emailVerified is bool) &&
              data.accountType in ['STUDENT', 'FACULTY'] &&
              data.collegeId is string && data.collegeId.size() >= 2 && data.collegeId.size() <= 64 &&
              data.collegeName is string && data.collegeName.size() >= 2 && data.collegeName.size() <= 120 &&
@@ -128,11 +184,16 @@ service cloud.firestore {
              (!('department' in data) || (data.department is string && data.department.size() <= 80)) &&
              (!('semester' in data) || (data.semester is string && data.semester.size() <= 30)) &&
              (!('enrollmentNumber' in data) || (data.enrollmentNumber is string && data.enrollmentNumber.size() <= 40)) &&
+             (!('facultyId' in data) || (data.facultyId is string && data.facultyId.size() <= 40)) &&
              (!('facultyDesignation' in data) || (data.facultyDesignation is string && data.facultyDesignation.size() <= 60)) &&
+             (!('designation' in data) || (data.designation is string && data.designation.size() <= 60)) &&
              data.verificationStatus in ['PENDING', 'VERIFIED', 'ADMIN_VERIFIED', 'REJECTED'] &&
+             (!('profileCompleted' in data) || data.profileCompleted is bool) &&
              data.showRealName is bool &&
              (!('bio' in data) || (data.bio is string && data.bio.size() <= 200)) &&
              (!('avatarBase64' in data) || data.avatarBase64 == null || (data.avatarBase64 is string && data.avatarBase64.size() <= 250000)) &&
+             (!('profilePicture' in data) || data.profilePicture == null || (data.profilePicture is string && data.profilePicture.size() <= 2000)) &&
+             (!('profilePictureStoragePath' in data) || data.profilePictureStoragePath == null || (data.profilePictureStoragePath is string && data.profilePictureStoragePath.size() <= 400)) &&
              data.onlineVisibility in ['EVERYONE', 'CONNECTIONS', 'NOBODY'] &&
              data.readReceiptsEnabled is bool &&
              data.profileVisibility in ['CAMPUS', 'CONNECTIONS', 'PRIVATE'] &&
@@ -144,7 +205,7 @@ service cloud.firestore {
              data.notifyConnections is bool &&
              data.notifyAnnouncements is bool &&
              data.notifyPreviews is bool &&
-             data.role in ['USER', 'ADMIN'] &&
+             data.role in ['USER', 'ADMIN', 'STUDENT', 'FACULTY'] &&
              data.accountSuspended is bool &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
@@ -163,11 +224,13 @@ service cloud.firestore {
              (!('department' in data) || (data.department is string && data.department.size() <= 80)) &&
              (!('semester' in data) || (data.semester is string && data.semester.size() <= 30)) &&
              (!('facultyDesignation' in data) || (data.facultyDesignation is string && data.facultyDesignation.size() <= 60)) &&
+             (!('designation' in data) || (data.designation is string && data.designation.size() <= 60)) &&
              (!('enrollmentLookupHash' in data) || (data.enrollmentLookupHash is string && data.enrollmentLookupHash.size() <= 80)) &&
              (!('emailLookupHash' in data) || (data.emailLookupHash is string && data.emailLookupHash.size() <= 80)) &&
              data.verificationStatus in ['PENDING', 'VERIFIED', 'ADMIN_VERIFIED', 'REJECTED'] &&
              (!('bio' in data) || (data.bio is string && data.bio.size() <= 200)) &&
              (!('avatarBase64' in data) || data.avatarBase64 == null || (data.avatarBase64 is string && data.avatarBase64.size() <= 250000)) &&
+             (!('profilePicture' in data) || data.profilePicture == null || (data.profilePicture is string && data.profilePicture.size() <= 2000)) &&
              data.onlineNow is bool &&
              (!('lastSeenAt' in data) || data.lastSeenAt == null || (data.lastSeenAt is timestamp && data.lastSeenAt <= request.time)) &&
              data.onlineVisibility in ['EVERYONE', 'CONNECTIONS', 'NOBODY'] &&
@@ -295,8 +358,11 @@ service cloud.firestore {
              data.text is string && data.text.size() <= 4000 &&
              data.messageType in ['TEXT', 'IMAGE', 'DOCUMENT'] &&
              (!('attachmentName' in data) || data.attachmentName == null || (data.attachmentName is string && data.attachmentName.size() <= 160)) &&
-             (!('attachmentMime' in data) || data.attachmentMime == null || (data.attachmentMime is string && data.attachmentMime.size() <= 80)) &&
+             (!('attachmentMime' in data) || data.attachmentMime == null || (data.attachmentMime is string && data.attachmentMime.size() <= 120)) &&
              (!('mediaBase64' in data) || data.mediaBase64 == null || (data.mediaBase64 is string && data.mediaBase64.size() <= 350000)) &&
+             (!('fileUrl' in data) || data.fileUrl == null || (data.fileUrl is string && data.fileUrl.size() <= 2000)) &&
+             (!('storagePath' in data) || data.storagePath == null || (data.storagePath is string && data.storagePath.size() <= 400)) &&
+             (!('fileSizeBytes' in data) || (data.fileSizeBytes is int && data.fileSizeBytes >= 0 && data.fileSizeBytes <= 26214400)) &&
              (!('replyToMessageId' in data) || data.replyToMessageId == null || (data.replyToMessageId is string && data.replyToMessageId.size() <= 128)) &&
              (!('replyToPreview' in data) || data.replyToPreview == null || (data.replyToPreview is string && data.replyToPreview.size() <= 200)) &&
              (!('reactions' in data) || data.reactions is map) &&
@@ -354,17 +420,27 @@ service cloud.firestore {
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
+    function isStatusAudienceMember(viewerUid, authorUid) {
+      let reqPath = /databases/$(database)/documents/connection_requests/$(deterministicPairId('conn', viewerUid, authorUid));
+      let connPath = /databases/$(database)/documents/connections/$(viewerUid);
+      return (exists(reqPath) && get(reqPath).data.status == 'ACCEPTED') ||
+             (exists(connPath) && authorUid in get(connPath).data.connectedUserIds);
+    }
+
     function canViewStatusWithDir(statusData, viewerUid, dir) {
-      let reqPath = /databases/$(database)/documents/connection_requests/$(deterministicPairId('conn', viewerUid, statusData.authorUid));
-      let sameBranch = ('branch' in dir) && ('branch' in statusData) && dir.branch == statusData.branch;
+      let sameBranch = ('branch' in dir) &&
+                       ('branch' in statusData) &&
+                       dir.branch is string &&
+                       dir.branch.size() > 0 &&
+                       dir.branch == statusData.branch;
       return dir.collegeId == statusData.collegeId &&
              dir.accountSuspended == false &&
              !isBlockedEitherWay(viewerUid, statusData.authorUid) && (
                statusData.audience == 'CENTRAL' ||
                (statusData.audience == 'BRANCH' && dir.accountType == 'STUDENT' && sameBranch) ||
-               (statusData.audience == 'CONNECTIONS' && exists(reqPath) && get(reqPath).data.status == 'ACCEPTED') ||
+               (statusData.audience == 'CONNECTIONS' && isStatusAudienceMember(viewerUid, statusData.authorUid)) ||
                (statusData.audience == 'CONNECTIONS_AND_BRANCH' &&
-                (sameBranch || (exists(reqPath) && get(reqPath).data.status == 'ACCEPTED')))
+                (sameBranch || isStatusAudienceMember(viewerUid, statusData.authorUid)))
              );
     }
 
@@ -375,9 +451,16 @@ service cloud.firestore {
              canViewStatusWithDir(statusData, viewerUid, directoryData(viewerUid));
     }
 
+    function canInteractWithStatus(statusId, expectedAuthorUid, viewerUid) {
+      let statusPath = /databases/$(database)/documents/statuses/$(statusId);
+      return exists(statusPath) &&
+             get(statusPath).data.authorUid == expectedAuthorUid &&
+             canViewStatusData(get(statusPath).data, viewerUid);
+    }
+
     function isValidStatusViewIncrement(statusId, uid) {
       let viewPath = /databases/$(database)/documents/status_views/$(statusId + '_' + uid);
-      return incoming().viewerCount == existing().viewerCount + 1 &&
+      return incoming().viewerCount == existing().get('viewerCount', 0) + 1 &&
              !exists(viewPath) &&
              existsAfter(viewPath);
     }
@@ -391,13 +474,20 @@ service cloud.firestore {
       let reactPath = /databases/$(database)/documents/status_reactions/$(statusId + '_' + uid);
       let hadBefore = exists(reactPath);
       let hasAfter = existsAfter(reactPath);
+      let oldClap = existing().get('clapCount', 0);
+      let oldFire = existing().get('fireCount', 0);
+      let oldHeart = existing().get('heartCount', 0);
+      let oldGrad = existing().get('graduationCount', 0);
+      let oldSum = oldClap + oldFire + oldHeart + oldGrad;
+      let oldReaction = existing().get('reactionCount', 0);
+      let expectedTotal = (oldSum == oldReaction ? oldReaction : oldSum) + (hasAfter ? 1 : 0) - (hadBefore ? 1 : 0);
       return reactionCountsBalanced(incoming()) &&
              (hadBefore || hasAfter) &&
-             incoming().reactionCount == existing().reactionCount + (hasAfter ? 1 : 0) - (hadBefore ? 1 : 0) &&
-             incoming().clapCount >= existing().clapCount - 1 && incoming().clapCount <= existing().clapCount + 1 &&
-             incoming().fireCount >= existing().fireCount - 1 && incoming().fireCount <= existing().fireCount + 1 &&
-             incoming().heartCount >= existing().heartCount - 1 && incoming().heartCount <= existing().heartCount + 1 &&
-             incoming().graduationCount >= existing().graduationCount - 1 && incoming().graduationCount <= existing().graduationCount + 1;
+             incoming().reactionCount == expectedTotal &&
+             incoming().clapCount >= oldClap - 1 && incoming().clapCount <= oldClap + 1 &&
+             incoming().fireCount >= oldFire - 1 && incoming().fireCount <= oldFire + 1 &&
+             incoming().heartCount >= oldHeart - 1 && incoming().heartCount <= oldHeart + 1 &&
+             incoming().graduationCount >= oldGrad - 1 && incoming().graduationCount <= oldGrad + 1;
     }
 
     function isValidCampusGroup(data) {
@@ -419,6 +509,12 @@ service cloud.firestore {
              data.memberCount is int && data.memberCount >= 1 &&
              (!('lastMessageText' in data) || (data.lastMessageText is string && data.lastMessageText.size() <= 400)) &&
              (!('lastMessageAt' in data) || data.lastMessageAt == null || data.lastMessageAt is timestamp) &&
+             (!('photoUrl' in data) || data.photoUrl == null || (data.photoUrl is string && data.photoUrl.size() <= 2000)) &&
+             (!('photoStoragePath' in data) || data.photoStoragePath == null || (data.photoStoragePath is string && data.photoStoragePath.size() <= 400)) &&
+             (!('photoBase64' in data) || data.photoBase64 == null || (data.photoBase64 is string && data.photoBase64.size() <= 250000)) &&
+             (!('photoUpdatedAt' in data) || data.photoUpdatedAt == null || (data.photoUpdatedAt is timestamp && data.photoUpdatedAt <= request.time)) &&
+             (!('photoUpdatedByUid' in data) || data.photoUpdatedByUid == null || (data.photoUpdatedByUid is string && data.photoUpdatedByUid.size() <= 128)) &&
+             (!('allowMembersEditInfo' in data) || data.allowMembersEditInfo is bool) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -431,7 +527,11 @@ service cloud.firestore {
              data.text is string && data.text.size() <= 4000 &&
              data.messageType in ['TEXT', 'IMAGE', 'DOCUMENT'] &&
              (!('attachmentName' in data) || data.attachmentName == null || (data.attachmentName is string && data.attachmentName.size() <= 160)) &&
+             (!('attachmentMime' in data) || data.attachmentMime == null || (data.attachmentMime is string && data.attachmentMime.size() <= 120)) &&
              (!('mediaBase64' in data) || data.mediaBase64 == null || (data.mediaBase64 is string && data.mediaBase64.size() <= 350000)) &&
+             (!('fileUrl' in data) || data.fileUrl == null || (data.fileUrl is string && data.fileUrl.size() <= 2000)) &&
+             (!('storagePath' in data) || data.storagePath == null || (data.storagePath is string && data.storagePath.size() <= 400)) &&
+             (!('fileSizeBytes' in data) || (data.fileSizeBytes is int && data.fileSizeBytes >= 0 && data.fileSizeBytes <= 26214400)) &&
              (!('replyToMessageId' in data) || data.replyToMessageId == null || (data.replyToMessageId is string && data.replyToMessageId.size() <= 128)) &&
              (!('replyToPreview' in data) || data.replyToPreview == null || (data.replyToPreview is string && data.replyToPreview.size() <= 200)) &&
              (!('reactions' in data) || data.reactions is map) &&
@@ -464,6 +564,15 @@ service cloud.firestore {
 
     // --- COLLECTION RULES ---
 
+    // Backend-only Email OTP & Rate Limit collections (never readable/writable from client)
+    match /email_otps/{otpDocId} {
+      allow read, write: if false;
+    }
+
+    match /otp_rate_limits/{limitDocId} {
+      allow read, write: if false;
+    }
+
     match /admins/{adminUid} {
       allow get: if isOwner(adminUid);
       allow list, write: if false;
@@ -481,9 +590,16 @@ service cloud.firestore {
       allow list: if isAdmin();
       allow create: if isValidId(userId) && isOwner(userId) &&
                        incoming().userId == userId &&
-                       incoming().role == 'USER' &&
+                       incoming().role in ['USER', 'STUDENT', 'FACULTY'] &&
+                       (incoming().role == 'USER' || incoming().role == incoming().accountType) &&
                        incoming().accountSuspended == false &&
-                       incoming().verificationStatus in ['PENDING', 'VERIFIED'] &&
+                       incoming().email.lower() == incoming().collegeEmail.lower() &&
+                       isDomainMatchingAccountType(incoming().collegeEmail, incoming().accountType) &&
+                       hasMatchingDomainRoleToken(incoming().accountType) &&
+                       hasVerifiedOtpTokenForEmail(incoming().collegeEmail) &&
+                       incoming().collegeEmailVerified == true &&
+                       (!('emailVerified' in incoming()) || incoming().emailVerified == true) &&
+                       incoming().verificationStatus == 'VERIFIED' &&
                        isValidUserAccount(incoming());
       allow update: if isValidId(userId) && isSignedIn() &&
                        isValidUserAccount(incoming()) &&
@@ -492,14 +608,19 @@ service cloud.firestore {
                          isAdmin() || (
                            isOwner(userId) &&
                            incoming().role == existing().role &&
+                           incoming().accountType == existing().accountType &&
+                           incoming().email == existing().email &&
+                           incoming().collegeEmail == existing().collegeEmail &&
+                           incoming().collegeEmailVerified == existing().collegeEmailVerified &&
+                           incoming().get('emailVerified', true) == existing().get('emailVerified', true) &&
                            incoming().accountSuspended == existing().accountSuspended &&
-                           (incoming().verificationStatus == existing().verificationStatus || incoming().verificationStatus in ['PENDING', 'VERIFIED']) &&
+                           incoming().verificationStatus == existing().verificationStatus &&
                            incoming().diff(existing()).affectedKeys().hasOnly([
-                             'username', 'realName', 'collegeEmail', 'collegeEmailVerified',
+                             'username', 'realName', 'fullName',
                              'collegeId', 'collegeName', 'branch', 'department', 'semester',
-                             'enrollmentNumber', 'facultyDesignation', 'verificationStatus',
-                             'showRealName', 'bio', 'avatarBase64', 'onlineVisibility',
-                             'readReceiptsEnabled', 'profileVisibility', 'connectionPrivacy',
+                             'enrollmentNumber', 'facultyId', 'facultyDesignation', 'designation', 'profileCompleted',
+                             'showRealName', 'bio', 'avatarBase64', 'profilePicture', 'profilePictureStoragePath',
+                             'onlineVisibility', 'readReceiptsEnabled', 'profileVisibility', 'connectionPrivacy',
                              'statusPrivacy', 'notifyDm', 'notifyGroups', 'notifyStatuses',
                              'notifyConnections', 'notifyAnnouncements', 'notifyPreviews', 'updatedAt'
                            ])
@@ -554,7 +675,9 @@ service cloud.firestore {
       allow create: if isValidId(userId) && isOwner(userId) &&
                        incoming().userId == userId &&
                        incoming().accountSuspended == false &&
-                       incoming().verificationStatus in ['PENDING', 'VERIFIED'] &&
+                       hasMatchingDomainRoleToken(incoming().accountType) &&
+                       (incoming().verificationStatus == 'PENDING' ||
+                        (incoming().verificationStatus == 'VERIFIED' && hasVerifiedToken())) &&
                        isValidDirectoryProfile(incoming());
       allow update: if isValidId(userId) && isSignedIn() &&
                        isValidDirectoryProfile(incoming()) &&
@@ -562,13 +685,14 @@ service cloud.firestore {
                        incoming().createdAt == existing().createdAt && (
                          isAdmin() || (
                            isOwner(userId) &&
+                           incoming().accountType == existing().accountType &&
                            incoming().accountSuspended == existing().accountSuspended &&
-                           (incoming().verificationStatus == existing().verificationStatus || incoming().verificationStatus in ['PENDING', 'VERIFIED']) &&
+                           incoming().verificationStatus == existing().verificationStatus &&
                            incoming().diff(existing()).affectedKeys().hasOnly([
                              'username', 'usernameLower', 'visibleName', 'showRealName',
                              'collegeId', 'collegeName', 'branch', 'department', 'semester',
-                             'facultyDesignation', 'enrollmentLookupHash', 'emailLookupHash',
-                             'verificationStatus', 'bio', 'avatarBase64', 'onlineNow', 'lastSeenAt', 'onlineVisibility',
+                             'facultyDesignation', 'designation', 'enrollmentLookupHash', 'emailLookupHash',
+                             'bio', 'avatarBase64', 'profilePicture', 'onlineNow', 'lastSeenAt', 'onlineVisibility',
                              'readReceiptsEnabled', 'profileVisibility', 'connectionPrivacy', 'updatedAt'
                            ])
                          )
@@ -694,13 +818,17 @@ service cloud.firestore {
                          incoming().createdAt == existing().createdAt && (
                            (existing().senderUid == request.auth.uid &&
                             incoming().diff(existing()).affectedKeys().hasOnly([
-                              'text', 'editedFlag', 'deletedFlag', 'mediaBase64', 'attachmentName', 'attachmentMime',
+                              'text', 'editedFlag', 'deletedFlag', 'mediaBase64', 'attachmentName',
+                              'attachmentMime', 'fileUrl', 'storagePath', 'fileSizeBytes',
                               'reactions', 'readBy', 'deliveredTo', 'deletedForUids', 'updatedAt'
                             ]) &&
                             (incoming().deletedFlag == true || (
                               incoming().get('mediaBase64', null) == existing().get('mediaBase64', null) &&
                               incoming().get('attachmentName', null) == existing().get('attachmentName', null) &&
-                              incoming().get('attachmentMime', null) == existing().get('attachmentMime', null)
+                              incoming().get('attachmentMime', null) == existing().get('attachmentMime', null) &&
+                              incoming().get('fileUrl', null) == existing().get('fileUrl', null) &&
+                              incoming().get('storagePath', null) == existing().get('storagePath', null) &&
+                              incoming().get('fileSizeBytes', 0) == existing().get('fileSizeBytes', 0)
                             ))) ||
                            incoming().diff(existing()).affectedKeys().hasOnly(['reactions', 'readBy', 'deliveredTo', 'deletedForUids', 'updatedAt'])
                          );
@@ -718,21 +846,25 @@ service cloud.firestore {
                      directoryData(request.auth.uid).accountSuspended == false &&
                      resource.data.collegeId == directoryData(request.auth.uid).collegeId;
       allow create: if isValidId(statusId) && isSignedIn() &&
+                       hasUserDoc(request.auth.uid) &&
+                       userData(request.auth.uid).accountSuspended == false &&
                        isValidCampusStatus(incoming()) &&
                        incoming().authorUid == request.auth.uid &&
+                       incoming().authorAccountType == userData(request.auth.uid).accountType &&
+                       incoming().collegeId == userData(request.auth.uid).collegeId &&
                        incoming().viewerCount == 0 &&
                        incoming().reactionCount == 0 &&
                        incoming().clapCount == 0 &&
                        incoming().fireCount == 0 &&
                        incoming().heartCount == 0 &&
                        incoming().graduationCount == 0 &&
-                       (incoming().announcementKind != 'OFFICIAL_ANNOUNCEMENT' ||
-                        isAdmin() ||
-                        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-                         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.accountType == 'FACULTY'));
+                       (incoming().audience != 'CENTRAL' || isVerifiedFaculty(request.auth.uid)) &&
+                       (incoming().announcementKind != 'OFFICIAL_ANNOUNCEMENT' || isVerifiedFaculty(request.auth.uid)) &&
+                       (incoming().announcementKind != 'FACULTY_PERSONAL' || userData(request.auth.uid).accountType == 'FACULTY');
       allow update: if isValidId(statusId) && isSignedIn() &&
                        resource != null &&
                        incoming().authorUid == existing().authorUid &&
+                       incoming().authorAccountType == existing().authorAccountType &&
                        incoming().collegeId == existing().collegeId &&
                        incoming().createdAt == existing().createdAt &&
                        incoming().updatedAt is timestamp &&
@@ -740,7 +872,8 @@ service cloud.firestore {
                          (existing().authorUid == request.auth.uid &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['text', 'audience', 'updatedAt']) &&
                           incoming().text is string && incoming().text.size() <= 1000 &&
-                          incoming().audience in ['CONNECTIONS', 'BRANCH', 'CONNECTIONS_AND_BRANCH', 'CENTRAL']) ||
+                          incoming().audience in ['CONNECTIONS', 'BRANCH', 'CONNECTIONS_AND_BRANCH', 'CENTRAL'] &&
+                          (incoming().audience != 'CENTRAL' || isVerifiedFaculty(request.auth.uid))) ||
                          (existing().authorUid != request.auth.uid && (
                            (incoming().diff(existing()).affectedKeys().hasOnly(['viewerCount', 'updatedAt']) &&
                             incoming().viewerCount is int &&
@@ -768,9 +901,7 @@ service cloud.firestore {
                        incoming().viewerId == request.auth.uid &&
                        incoming().viewerId != incoming().authorUid &&
                        viewId == incoming().statusId + '_' + request.auth.uid &&
-                       exists(/databases/$(database)/documents/statuses/$(incoming().statusId)) &&
-                       get(/databases/$(database)/documents/statuses/$(incoming().statusId)).data.authorUid == incoming().authorUid &&
-                       canViewStatusData(get(/databases/$(database)/documents/statuses/$(incoming().statusId)).data, request.auth.uid);
+                       canInteractWithStatus(incoming().statusId, incoming().authorUid, request.auth.uid);
       allow update, delete: if false;
     }
 
@@ -785,9 +916,7 @@ service cloud.firestore {
                        incoming().userId == request.auth.uid &&
                        incoming().userId != incoming().authorUid &&
                        reactionId == incoming().statusId + '_' + request.auth.uid &&
-                       exists(/databases/$(database)/documents/statuses/$(incoming().statusId)) &&
-                       get(/databases/$(database)/documents/statuses/$(incoming().statusId)).data.authorUid == incoming().authorUid &&
-                       canViewStatusData(get(/databases/$(database)/documents/statuses/$(incoming().statusId)).data, request.auth.uid);
+                       canInteractWithStatus(incoming().statusId, incoming().authorUid, request.auth.uid);
       allow update: if isValidId(reactionId) && isSignedIn() &&
                        existing().userId == request.auth.uid &&
                        isValidStatusReaction(incoming()) &&
@@ -795,7 +924,7 @@ service cloud.firestore {
                        incoming().authorUid == existing().authorUid &&
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
-                       canViewStatusData(get(/databases/$(database)/documents/statuses/$(existing().statusId)).data, request.auth.uid) &&
+                       canInteractWithStatus(existing().statusId, existing().authorUid, request.auth.uid) &&
                        incoming().diff(existing()).affectedKeys().hasOnly(['reactionType', 'updatedAt']);
       allow delete: if isValidId(reactionId) && isSignedIn() && existing().userId == request.auth.uid;
     }
@@ -807,24 +936,34 @@ service cloud.firestore {
                        isValidCampusGroup(incoming()) &&
                        incoming().creatorUid == request.auth.uid &&
                        request.auth.uid in incoming().adminUids &&
-                       request.auth.uid in incoming().memberUids;
+                       request.auth.uid in incoming().memberUids &&
+                       (!('photoUpdatedByUid' in incoming()) || incoming().photoUpdatedByUid == null || incoming().photoUpdatedByUid == request.auth.uid);
       allow update: if isValidId(groupId) && isSignedIn() &&
                        isValidCampusGroup(incoming()) &&
                        incoming().creatorUid == existing().creatorUid &&
                        incoming().collegeId == existing().collegeId &&
                        incoming().createdAt == existing().createdAt && (
                          isAdmin() ||
-                         (request.auth.uid in existing().adminUids &&
+                         ((request.auth.uid in existing().adminUids || request.auth.uid == existing().creatorUid) &&
+                          (!('photoUpdatedByUid' in incoming()) || incoming().photoUpdatedByUid == null || incoming().photoUpdatedByUid == existing().get('photoUpdatedByUid', null) || incoming().photoUpdatedByUid == request.auth.uid) &&
                           incoming().diff(existing()).affectedKeys().hasOnly([
                             'name', 'description', 'category', 'branchRestriction',
                             'departmentRestriction', 'semesterRestriction', 'subject',
                             'privacy', 'joinPolicy', 'adminUids', 'memberUids',
                             'pendingRequestUids', 'invitedUids', 'memberCount',
-                            'lastMessageText', 'lastMessageAt', 'updatedAt'
+                            'lastMessageText', 'lastMessageAt',
+                            'photoUrl', 'photoStoragePath', 'photoBase64', 'photoUpdatedAt', 'photoUpdatedByUid',
+                            'allowMembersEditInfo', 'updatedAt'
                           ])) ||
                          (request.auth.uid in existing().memberUids &&
                           incoming().diff(existing()).affectedKeys().hasOnly([
                             'memberUids', 'adminUids', 'memberCount', 'lastMessageText', 'lastMessageAt', 'updatedAt'
+                          ])) ||
+                         (request.auth.uid in existing().memberUids &&
+                          existing().get('allowMembersEditInfo', false) == true &&
+                          (!('photoUpdatedByUid' in incoming()) || incoming().photoUpdatedByUid == null || incoming().photoUpdatedByUid == existing().get('photoUpdatedByUid', null) || incoming().photoUpdatedByUid == request.auth.uid) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'name', 'description', 'photoUrl', 'photoStoragePath', 'photoBase64', 'photoUpdatedAt', 'photoUpdatedByUid', 'updatedAt'
                           ])) ||
                          ((existing().privacy == 'PUBLIC' && existing().joinPolicy == 'OPEN') &&
                           request.auth.uid in incoming().memberUids &&

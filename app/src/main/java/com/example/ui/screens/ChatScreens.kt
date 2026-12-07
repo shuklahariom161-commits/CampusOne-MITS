@@ -1,22 +1,26 @@
 package com.example.ui.screens
 
+import android.content.ActivityNotFoundException
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imeNestedScroll
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -32,6 +36,8 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Done
@@ -62,49 +68,61 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.example.data.AccountType
+import com.example.data.AttachmentDownloadState
 import com.example.data.BlockedUser
+import com.example.data.ChatAttachmentPayload
+import com.example.data.ChatFileManager
 import com.example.data.ChatMessage
 import com.example.data.ConnectionRequest
 import com.example.data.ConnectionStatus
 import com.example.data.Conversation
 import com.example.data.DirectoryProfile
-import com.example.data.MediaUtils
 import com.example.data.MessageType
+import com.example.data.PendingAttachmentUpload
 import com.example.data.UserAccount
 import com.example.data.UserConnections
 import com.example.ui.components.CampusAvatar
+import com.example.ui.components.ChatAttachmentViewerHost
+import com.example.ui.components.ChatMessageAttachmentContent
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.ErrorStateCard
 import com.example.ui.components.LoadingSkeletonList
+import com.example.ui.components.PendingAttachmentBubble
 import com.example.ui.components.ReportSheetDialog
 import com.example.ui.components.formatRelativeTime
 import com.example.ui.components.formatStatusTimeAgo
-import com.example.ui.components.rememberBase64ImageBitmap
 import com.example.ui.theme.CampusCyan
 import com.example.viewmodel.UiState
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 @Composable
@@ -125,6 +143,16 @@ fun ChatTabScreen(
     onRemoveConnection: (String) -> Unit,
     onStartChatWith: (DirectoryProfile) -> Unit,
     onSendMessage: (Conversation, String, MessageType, String?, String?, String?, ChatMessage?, (Result<Unit>) -> Unit) -> Unit,
+    pendingUploads: List<PendingAttachmentUpload>,
+    attachmentDownloads: Map<String, AttachmentDownloadState>,
+    onSendAttachment: (Conversation, Uri, MessageType?, String, ChatMessage?, (Boolean) -> Unit) -> Unit,
+    onRetryUpload: (String) -> Unit,
+    onDismissUpload: (String) -> Unit,
+    onDownloadAttachment: (ChatAttachmentPayload) -> Unit,
+    onSaveAttachment: (ChatAttachmentPayload) -> Unit,
+    onOpenAttachmentExternal: (ChatAttachmentPayload) -> Unit,
+    onShareAttachment: (ChatAttachmentPayload) -> Unit,
+    onMediaError: (String) -> Unit,
     onMarkRead: (Conversation, List<ChatMessage>) -> Unit,
     onSetTyping: (Conversation, Boolean) -> Unit,
     onToggleReaction: (String, ChatMessage, String) -> Unit,
@@ -132,7 +160,8 @@ fun ChatTabScreen(
     onDeleteMessage: (String, ChatMessage, Boolean) -> Unit,
     onUpdateConvPref: (Conversation, Boolean, Boolean, Boolean, Boolean) -> Unit,
     onBlockUser: (String, String) -> Unit,
-    onReport: (String, String, String, String, String) -> Unit
+    onReport: (String, String, String, String, String) -> Unit,
+    onOpenAiAssistant: () -> Unit = {}
 ) {
     val directory = (directoryState as? UiState.Success)?.data.orEmpty()
     val connections = (connectionsState as? UiState.Success)?.data.orEmpty()
@@ -180,6 +209,7 @@ fun ChatTabScreen(
                         showConnectionsSheet = true
                     },
                     onOpenNotifications = onOpenNotifications,
+                    onOpenAiAssistant = onOpenAiAssistant,
                     onUpdateConvPref = onUpdateConvPref,
                     onBlockUser = onBlockUser,
                     onReport = onReport,
@@ -208,6 +238,16 @@ fun ChatTabScreen(
                             showBackButton = false,
                             onBack = { onSelectConversation(null) },
                             onSendMessage = onSendMessage,
+                            pendingUploads = pendingUploads,
+                            attachmentDownloads = attachmentDownloads,
+                            onSendAttachment = onSendAttachment,
+                            onRetryUpload = onRetryUpload,
+                            onDismissUpload = onDismissUpload,
+                            onDownloadAttachment = onDownloadAttachment,
+                            onSaveAttachment = onSaveAttachment,
+                            onOpenAttachmentExternal = onOpenAttachmentExternal,
+                            onShareAttachment = onShareAttachment,
+                            onMediaError = onMediaError,
                             onMarkRead = onMarkRead,
                             onSetTyping = onSetTyping,
                             onToggleReaction = onToggleReaction,
@@ -245,6 +285,16 @@ fun ChatTabScreen(
                     showBackButton = true,
                     onBack = { onSelectConversation(null) },
                     onSendMessage = onSendMessage,
+                    pendingUploads = pendingUploads,
+                    attachmentDownloads = attachmentDownloads,
+                    onSendAttachment = onSendAttachment,
+                    onRetryUpload = onRetryUpload,
+                    onDismissUpload = onDismissUpload,
+                    onDownloadAttachment = onDownloadAttachment,
+                    onSaveAttachment = onSaveAttachment,
+                    onOpenAttachmentExternal = onOpenAttachmentExternal,
+                    onShareAttachment = onShareAttachment,
+                    onMediaError = onMediaError,
                     onMarkRead = onMarkRead,
                     onSetTyping = onSetTyping,
                     onToggleReaction = onToggleReaction,
@@ -278,6 +328,7 @@ fun ChatTabScreen(
                         showConnectionsSheet = true
                     },
                     onOpenNotifications = onOpenNotifications,
+                    onOpenAiAssistant = onOpenAiAssistant,
                     onUpdateConvPref = onUpdateConvPref,
                     onBlockUser = onBlockUser,
                     onReport = onReport,
@@ -327,6 +378,7 @@ private fun ConversationListPane(
     onOpenConnectionsList: () -> Unit,
     onOpenRequests: () -> Unit,
     onOpenNotifications: () -> Unit,
+    onOpenAiAssistant: () -> Unit,
     onUpdateConvPref: (Conversation, Boolean, Boolean, Boolean, Boolean) -> Unit,
     onBlockUser: (String, String) -> Unit,
     onReport: (String, String, String, String, String) -> Unit,
@@ -343,7 +395,7 @@ private fun ConversationListPane(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text("Chat", style = MaterialTheme.typography.headlineMedium)
+                Text("CampusOne", style = MaterialTheme.typography.headlineMedium)
                 Text(
                     me.collegeName,
                     style = MaterialTheme.typography.bodySmall,
@@ -352,7 +404,17 @@ private fun ConversationListPane(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                IconButton(
+                    onClick = onOpenAiAssistant,
+                    modifier = Modifier.testTag("open_campus_ai_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.AutoAwesome,
+                        contentDescription = "CampusOne AI",
+                        tint = CampusCyan
+                    )
+                }
                 IconButton(
                     onClick = onOpenConnectionsList,
                     modifier = Modifier.testTag("open_connections_button")
@@ -586,6 +648,7 @@ private fun ConversationListPane(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ChatThreadPane(
     me: UserAccount,
@@ -596,6 +659,16 @@ private fun ChatThreadPane(
     showBackButton: Boolean,
     onBack: () -> Unit,
     onSendMessage: (Conversation, String, MessageType, String?, String?, String?, ChatMessage?, (Result<Unit>) -> Unit) -> Unit,
+    pendingUploads: List<PendingAttachmentUpload>,
+    attachmentDownloads: Map<String, AttachmentDownloadState>,
+    onSendAttachment: (Conversation, Uri, MessageType?, String, ChatMessage?, (Boolean) -> Unit) -> Unit,
+    onRetryUpload: (String) -> Unit,
+    onDismissUpload: (String) -> Unit,
+    onDownloadAttachment: (ChatAttachmentPayload) -> Unit,
+    onSaveAttachment: (ChatAttachmentPayload) -> Unit,
+    onOpenAttachmentExternal: (ChatAttachmentPayload) -> Unit,
+    onShareAttachment: (ChatAttachmentPayload) -> Unit,
+    onMediaError: (String) -> Unit,
     onMarkRead: (Conversation, List<ChatMessage>) -> Unit,
     onSetTyping: (Conversation, Boolean) -> Unit,
     onToggleReaction: (String, ChatMessage, String) -> Unit,
@@ -617,8 +690,8 @@ private fun ChatThreadPane(
     var replyTarget by remember { mutableStateOf<ChatMessage?>(null) }
     var editingMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var selectedMessageForActions by remember { mutableStateOf<ChatMessage?>(null) }
-    var previewImageBase64 by remember { mutableStateOf<String?>(null) }
-    var inspectedDocument by remember { mutableStateOf<ChatMessage?>(null) }
+    var activeAttachmentViewer by remember { mutableStateOf<ChatAttachmentPayload?>(null) }
+    var pendingCameraCapture by remember { mutableStateOf<Pair<Uri, java.io.File>?>(null) }
     var showAttachMenu by remember { mutableStateOf(false) }
     var showEmojiBar by remember { mutableStateOf(false) }
     var showMessageSearch by remember { mutableStateOf(false) }
@@ -630,42 +703,118 @@ private fun ChatThreadPane(
 
     val listState = rememberLazyListState()
     val messages = (messagesState as? UiState.Success)?.data.orEmpty()
+    val displayedMessages = remember(messages, messageSearchQuery) {
+        if (messageSearchQuery.isBlank()) messages
+        else messages.filter {
+            it.text.contains(messageSearchQuery, ignoreCase = true) ||
+                (it.attachmentName?.contains(messageSearchQuery, ignoreCase = true) == true)
+        }
+    }
+    val threadPendingUploads = remember(pendingUploads, conversation.id) {
+        pendingUploads.filter { it.targetKind == "DM" && it.targetId == conversation.id }
+    }
+
+    val isAtBottom by remember {
+        derivedStateOf {
+            val layoutInfo = listState.layoutInfo
+            val total = layoutInfo.totalItemsCount
+            if (total == 0) true
+            else {
+                val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                lastVisible >= total - 2
+            }
+        }
+    }
+    var stickToBottom by remember(conversation.id) { mutableStateOf(true) }
+    var listViewportHeightPx by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(isAtBottom, listState.isScrollInProgress) {
+        if (listState.isScrollInProgress) {
+            stickToBottom = isAtBottom
+        } else if (isAtBottom) {
+            stickToBottom = true
+        }
+    }
 
     LaunchedEffect(conversation.id, messages.size, me.readReceiptsEnabled) {
         if (messages.isNotEmpty()) {
             onMarkRead(conversation, messages)
-            listState.animateScrollToItem(messages.lastIndex)
         }
     }
+
+    LaunchedEffect(conversation.id, displayedMessages.size, threadPendingUploads.size) {
+        val totalScrollable = displayedMessages.size + threadPendingUploads.size
+        if (totalScrollable > 0 &&
+            (stickToBottom || displayedMessages.lastOrNull()?.senderUid == me.userId || threadPendingUploads.isNotEmpty())
+        ) {
+            stickToBottom = true
+            listState.animateScrollToItem((totalScrollable + 1).coerceAtLeast(0))
+        }
+    }
+
+    val latestTotalScrollable by rememberUpdatedState(displayedMessages.size + threadPendingUploads.size)
+    val latestStickToBottom by rememberUpdatedState(stickToBottom)
+
+    LaunchedEffect(conversation.id) {
+        var previousHeight = 0
+        snapshotFlow { listViewportHeightPx }
+            .distinctUntilChanged()
+            .collectLatest { height ->
+                val shouldScroll = height > 0 && (previousHeight == 0 || height < previousHeight)
+                previousHeight = height
+                val totalScrollable = latestTotalScrollable
+                if (shouldScroll && totalScrollable > 0 && latestStickToBottom) {
+                    delay(32L)
+                    listState.scrollToItem((totalScrollable + 1).coerceAtLeast(0))
+                }
+            }
+    }
+
+    val cameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture(),
+        onResult = { captured ->
+            val capture = pendingCameraCapture
+            pendingCameraCapture = null
+            if (captured && capture != null) {
+                mediaStatusNote = null
+                stickToBottom = true
+                onSendAttachment(
+                    conversation,
+                    capture.first,
+                    MessageType.IMAGE,
+                    composerText,
+                    replyTarget
+                ) { queued ->
+                    if (queued) {
+                        composerText = ""
+                        replyTarget = null
+                        onSetTyping(conversation, false)
+                    }
+                    runCatching { capture.second.delete() }
+                }
+            } else {
+                capture?.second?.let { runCatching { it.delete() } }
+            }
+        }
+    )
 
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
         onResult = { uri ->
             if (uri != null) {
-                scope.launch {
-                    isSending = true
-                    mediaStatusNote = null
-                    val base64 = MediaUtils.uriToCompressedBase64Async(context, uri)
-                    if (base64 != null) {
-                        onSendMessage(
-                            conversation,
-                            composerText,
-                            MessageType.IMAGE,
-                            "image.jpg",
-                            "image/jpeg",
-                            base64,
-                            replyTarget
-                        ) { res ->
-                            isSending = false
-                            if (res.isSuccess) {
-                                composerText = ""
-                                replyTarget = null
-                                onSetTyping(conversation, false)
-                            }
-                        }
-                    } else {
-                        isSending = false
-                        mediaStatusNote = "Selected image could not be compressed below 220 KB."
+                mediaStatusNote = null
+                stickToBottom = true
+                onSendAttachment(
+                    conversation,
+                    uri,
+                    MessageType.IMAGE,
+                    composerText,
+                    replyTarget
+                ) { queued ->
+                    if (queued) {
+                        composerText = ""
+                        replyTarget = null
+                        onSetTyping(conversation, false)
                     }
                 }
             }
@@ -676,28 +825,19 @@ private fun ChatThreadPane(
         contract = ActivityResultContracts.OpenDocument(),
         onResult = { uri ->
             if (uri != null) {
-                scope.launch {
-                    isSending = true
-                    mediaStatusNote = null
-                    val info = MediaUtils.readDocumentMetadataAsync(context, uri)
-                    onSendMessage(
-                        conversation,
-                        composerText.ifBlank { "Shared file: ${info.name}" },
-                        MessageType.DOCUMENT,
-                        info.name,
-                        info.mimeType,
-                        info.base64Content,
-                        replyTarget
-                    ) { res ->
-                        isSending = false
-                        if (res.isSuccess) {
-                            composerText = ""
-                            replyTarget = null
-                            onSetTyping(conversation, false)
-                            mediaStatusNote = if (info.base64Content == null && info.sizeBytes > 200_000L) {
-                                "File exceeded 200 KB inline limit — shared file details with @$peerName."
-                            } else null
-                        }
+                mediaStatusNote = null
+                stickToBottom = true
+                onSendAttachment(
+                    conversation,
+                    uri,
+                    null,
+                    composerText,
+                    replyTarget
+                ) { queued ->
+                    if (queued) {
+                        composerText = ""
+                        replyTarget = null
+                        onSetTyping(conversation, false)
                     }
                 }
             }
@@ -705,7 +845,9 @@ private fun ChatThreadPane(
     )
 
     Column(
-        modifier = Modifier.fillMaxSize()
+        modifier = Modifier
+            .fillMaxSize()
+            .imePadding()
     ) {
         // Header
         Surface(tonalElevation = 2.dp, modifier = Modifier.fillMaxWidth()) {
@@ -786,15 +928,11 @@ private fun ChatThreadPane(
         }
 
         // Messages list
-        val displayedMessages = remember(messages, messageSearchQuery) {
-            if (messageSearchQuery.isBlank()) messages
-            else messages.filter { it.text.contains(messageSearchQuery, ignoreCase = true) || (it.attachmentName?.contains(messageSearchQuery, ignoreCase = true) == true) }
-        }
-
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                .onSizeChanged { size -> listViewportHeightPx = size.height }
         ) {
             when (messagesState) {
                 is UiState.Loading -> LoadingSkeletonList()
@@ -805,7 +943,7 @@ private fun ChatThreadPane(
                     ErrorStateCard(message = messagesState.message)
                 }
                 is UiState.Success -> {
-                    if (displayedMessages.isEmpty()) {
+                    if (displayedMessages.isEmpty() && threadPendingUploads.isEmpty()) {
                         EmptyStateView(
                             icon = Icons.AutoMirrored.Filled.Chat,
                             title = if (messageSearchQuery.isNotBlank()) "No matching messages" else "No messages yet",
@@ -817,6 +955,7 @@ private fun ChatThreadPane(
                             state = listState,
                             modifier = Modifier
                                 .fillMaxSize()
+                                .imeNestedScroll()
                                 .padding(horizontal = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
@@ -863,37 +1002,27 @@ private fun ChatThreadPane(
                                                 )
                                             }
                                         }
-                                        if (!msg.deletedFlag && msg.messageType == MessageType.IMAGE.name && !msg.mediaBase64.isNullOrBlank()) {
-                                            val bmp = rememberBase64ImageBitmap(msg.mediaBase64)
-                                            if (bmp != null) {
-                                                Image(
-                                                    bitmap = bmp,
-                                                    contentDescription = "Shared photo",
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .height(180.dp)
-                                                        .clip(RoundedCornerShape(12.dp))
-                                                        .clickable { previewImageBase64 = msg.mediaBase64 },
-                                                    contentScale = ContentScale.Crop
-                                                )
-                                                Spacer(modifier = Modifier.height(6.dp))
-                                            }
-                                        }
-                                        if (!msg.deletedFlag && msg.messageType == MessageType.DOCUMENT.name && !msg.attachmentName.isNullOrBlank()) {
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .clip(RoundedCornerShape(10.dp))
-                                                    .background(Color.Black.copy(alpha = 0.12f))
-                                                    .clickable { inspectedDocument = msg }
-                                                    .padding(8.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                            ) {
-                                                Icon(Icons.Default.Description, contentDescription = null, tint = textColor)
-                                                Text(msg.attachmentName, style = MaterialTheme.typography.bodySmall, color = textColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                            }
-                                            Spacer(modifier = Modifier.height(4.dp))
+                                        val hasAttachment = !msg.deletedFlag && (
+                                            msg.messageType != MessageType.TEXT.name ||
+                                                !msg.attachmentName.isNullOrBlank() ||
+                                                !msg.fileUrl.isNullOrBlank() ||
+                                                !msg.storagePath.isNullOrBlank() ||
+                                                !msg.mediaBase64.isNullOrBlank()
+                                            )
+                                        if (hasAttachment) {
+                                            val payload = msg.toAttachmentPayload()
+                                            ChatMessageAttachmentContent(
+                                                payload = payload,
+                                                downloadState = attachmentDownloads[msg.id],
+                                                textColor = textColor,
+                                                onOpenAttachment = {
+                                                    activeAttachmentViewer = payload
+                                                    if (payload.hasDownloadableSource) {
+                                                        onDownloadAttachment(payload)
+                                                    }
+                                                },
+                                                onRetryDownload = { onDownloadAttachment(payload) }
+                                            )
                                         }
                                         if (msg.text.isNotBlank()) {
                                             Text(
@@ -947,6 +1076,13 @@ private fun ChatThreadPane(
                                         }
                                     }
                                 }
+                            }
+                            items(threadPendingUploads, key = { "pending_${it.transferId}" }) { upload ->
+                                PendingAttachmentBubble(
+                                    upload = upload,
+                                    onRetry = onRetryUpload,
+                                    onDismiss = onDismissUpload
+                                )
                             }
                             item { Spacer(modifier = Modifier.height(8.dp)) }
                         }
@@ -1028,17 +1164,44 @@ private fun ChatThreadPane(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.Bottom
             ) {
-                IconButton(onClick = { showEmojiBar = !showEmojiBar }) {
+                IconButton(
+                    onClick = { showEmojiBar = !showEmojiBar },
+                    modifier = Modifier.size(48.dp)
+                ) {
                     Icon(Icons.Default.EmojiEmotions, contentDescription = "Toggle emojis")
                 }
                 Box {
-                    IconButton(onClick = { showAttachMenu = true }, enabled = !isSending) {
+                    IconButton(
+                        onClick = { showAttachMenu = true },
+                        enabled = !isSending,
+                        modifier = Modifier.size(48.dp)
+                    ) {
                         Icon(Icons.Default.AttachFile, contentDescription = "Attach image or file")
                     }
                     DropdownMenu(expanded = showAttachMenu, onDismissRequest = { showAttachMenu = false }) {
+                        DropdownMenuItem(
+                            text = { Text("Camera") },
+                            leadingIcon = { Icon(Icons.Default.CameraAlt, contentDescription = null) },
+                            onClick = {
+                                showAttachMenu = false
+                                runCatching {
+                                    val capture = ChatFileManager.createCameraPhotoCapture(context)
+                                    pendingCameraCapture = capture
+                                    cameraLauncher.launch(capture.first)
+                                }.onFailure { err ->
+                                    pendingCameraCapture = null
+                                    val msg = if (err is ActivityNotFoundException) {
+                                        "No camera app available on this device."
+                                    } else {
+                                        err.message ?: "Unable to launch camera."
+                                    }
+                                    onMediaError(msg)
+                                }
+                            }
+                        )
                         DropdownMenuItem(
                             text = { Text("Photo (Gallery)") },
                             leadingIcon = { Icon(Icons.Default.Image, contentDescription = null) },
@@ -1063,10 +1226,25 @@ private fun ChatThreadPane(
                         composerText = it
                         onSetTyping(conversation, it.isNotBlank())
                     },
-                    placeholder = { Text("Message @$peerName") },
-                    maxLines = 4,
+                    placeholder = {
+                        Text(
+                            text = "Message @$peerName",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    minLines = 1,
+                    maxLines = 5,
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                     modifier = Modifier
                         .weight(1f)
+                        .onFocusChanged { focusState ->
+                            if (focusState.isFocused && displayedMessages.isNotEmpty() && stickToBottom) {
+                                scope.launch {
+                                    listState.animateScrollToItem((displayedMessages.size + 1).coerceAtLeast(0))
+                                }
+                            }
+                        }
                         .testTag("chat_message_input"),
                     shape = RoundedCornerShape(24.dp)
                 )
@@ -1085,6 +1263,7 @@ private fun ChatThreadPane(
                         } else if (composerText.isNotBlank()) {
                             val draft = composerText
                             val draftReply = replyTarget
+                            stickToBottom = true
                             isSending = true
                             onSendMessage(conversation, draft, MessageType.TEXT, null, null, null, draftReply) { res ->
                                 isSending = false
@@ -1164,67 +1343,15 @@ private fun ChatThreadPane(
         )
     }
 
-    previewImageBase64?.let { encoded ->
-        val fullBmp = rememberBase64ImageBitmap(encoded)
-        Dialog(
-            onDismissRequest = { previewImageBase64 = null },
-            properties = DialogProperties(usePlatformDefaultWidth = false)
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.94f))
-                    .clickable { previewImageBase64 = null },
-                contentAlignment = Alignment.Center
-            ) {
-                if (fullBmp != null) {
-                    Image(
-                        bitmap = fullBmp,
-                        contentDescription = "Full photo preview",
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        contentScale = ContentScale.Fit
-                    )
-                }
-                IconButton(
-                    onClick = { previewImageBase64 = null },
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(16.dp)
-                ) {
-                    Icon(Icons.Default.Close, contentDescription = "Close preview", tint = Color.White)
-                }
-            }
-        }
-    }
-
-    inspectedDocument?.let { docMsg ->
-        AlertDialog(
-            onDismissRequest = { inspectedDocument = null },
-            title = { Text(docMsg.attachmentName ?: "Shared Document") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Type: ${docMsg.attachmentMime ?: "application/octet-stream"}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = if (!docMsg.mediaBase64.isNullOrBlank()) {
-                            "Inline attachment stored in conversation (${(docMsg.mediaBase64.length * 3) / 4 / 1024} KB)."
-                        } else {
-                            "Metadata shared in chat (original file exceeded inline Firestore limit)."
-                        },
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { inspectedDocument = null }) { Text("Close") }
-            }
-        )
-    }
+    ChatAttachmentViewerHost(
+        activeAttachment = activeAttachmentViewer,
+        downloadStates = attachmentDownloads,
+        onRetryDownload = onDownloadAttachment,
+        onSaveToDownloads = onSaveAttachment,
+        onOpenExternal = onOpenAttachmentExternal,
+        onShare = onShareAttachment,
+        onDismiss = { activeAttachmentViewer = null }
+    )
 
     reportTarget?.let { (uid, username) ->
         ReportSheetDialog(

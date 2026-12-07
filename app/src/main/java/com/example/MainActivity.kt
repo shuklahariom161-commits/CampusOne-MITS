@@ -13,10 +13,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
@@ -47,6 +48,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -57,7 +59,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import androidx.credentials.CredentialManager
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -68,14 +69,15 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.data.CampusRepository
 import com.example.data.MessagingAndFeedRepository
 import com.example.data.UserAccount
-import com.example.data.attemptAutoSignIn
 import com.example.data.authStateFlow
+import com.example.data.configureAppCheck
 import com.example.data.signOutUser
 import com.example.ui.components.CampusLogoMark
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.ErrorStateCard
 import com.example.ui.components.LoadingSkeletonList
 import com.example.ui.screens.AuthScreen
+import com.example.ui.screens.CampusAiAssistantSheet
 import com.example.ui.screens.ChatTabScreen
 import com.example.ui.screens.GroupsTabScreen
 import com.example.ui.screens.NotificationsSheet
@@ -86,8 +88,12 @@ import com.example.ui.theme.CampusOneTheme
 import com.example.viewmodel.CampusViewModel
 import com.example.viewmodel.UiState
 import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private enum class CampusTab(val label: String, val icon: ImageVector, val testTag: String) {
     CHAT("Chat", Icons.AutoMirrored.Filled.Chat, "nav_tab_chat"),
@@ -99,62 +105,92 @@ private enum class CampusTab(val label: String, val icon: ImageVector, val testT
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        configureAppCheck(this, intent)
         enableEdgeToEdge()
         setContent {
             val context = LocalContext.current
+            val appContext = remember(context) { context.applicationContext }
             val scope = rememberCoroutineScope()
-            val credentialManager = remember(context) { CredentialManager.create(context) }
-            val currentUser by Firebase.auth.authStateFlow()
-                .collectAsStateWithLifecycle(initialValue = Firebase.auth.currentUser)
 
-            LaunchedEffect(Unit) {
-                if (Firebase.auth.currentUser == null) {
-                    attemptAutoSignIn(
-                        context = context,
-                        credentialManager = credentialManager,
-                        onAuthSuccess = {},
-                        onUnauthenticated = {},
-                        scope = scope
-                    )
-                }
+            val authInstance by produceState<FirebaseAuth?>(initialValue = null) {
+                value = withContext(Dispatchers.IO) { Firebase.auth }
             }
 
-            val user = currentUser
+            val auth = authInstance
+            if (auth == null) {
+                CampusOneTheme(darkTheme = true) {
+                    StartupLoadingScaffold("Starting CampusOne...")
+                }
+                return@setContent
+            }
+
+            val currentUser by remember(auth) { auth.authStateFlow() }
+                .collectAsStateWithLifecycle(initialValue = auth.currentUser)
+
+            val user: FirebaseUser? = currentUser
             if (user == null) {
-                CampusOneTheme {
+                CampusOneTheme(darkTheme = true) {
                     AuthScreen(onAuthSuccess = {})
                 }
             } else {
-                key(user.uid) {
-                    val vm: CampusViewModel = viewModel(
-                        key = user.uid,
-                        factory = viewModelFactory {
-                            initializer {
-                                val db = FirebaseFirestore.getInstance(
-                                    context.applicationContext.getString(R.string.firestore_database_id)
-                                )
-                                val campusRepo = CampusRepository(db)
-                                val feedRepo = MessagingAndFeedRepository(db, campusRepo)
-                                CampusViewModel(campusRepo, feedRepo, user.uid)
-                            }
-                        }
-                    )
-                    val darkThemeOverride by vm.darkThemeOverride.collectAsStateWithLifecycle()
-                    val useDark = darkThemeOverride ?: isSystemInDarkTheme()
-
-                    CampusOneTheme(darkTheme = useDark) {
-                        AuthenticatedRoot(
-                            vm = vm,
-                            onSignOut = {
-                                signOutUser(
-                                    credentialManager = credentialManager,
-                                    scope = scope
-                                )
-                            }
+                val firestore by produceState<FirebaseFirestore?>(initialValue = null, user.uid, appContext) {
+                    value = withContext(Dispatchers.IO) {
+                        FirebaseFirestore.getInstance(
+                            appContext.getString(R.string.firestore_database_id)
                         )
                     }
                 }
+                val db = firestore
+                if (db == null) {
+                    CampusOneTheme(darkTheme = true) {
+                        StartupLoadingScaffold("Syncing CampusOne...")
+                    }
+                } else {
+                    key(user.uid) {
+                        val vm: CampusViewModel = viewModel(
+                            key = user.uid,
+                            factory = viewModelFactory {
+                                initializer {
+                                    val campusRepo = CampusRepository(db, auth)
+                                    val feedRepo = MessagingAndFeedRepository(db, campusRepo, auth)
+                                    CampusViewModel(campusRepo, feedRepo, user.uid)
+                                }
+                            }
+                        )
+                        val darkThemeOverride by vm.darkThemeOverride.collectAsStateWithLifecycle()
+                        val useDark = darkThemeOverride ?: isSystemInDarkTheme()
+
+                        CampusOneTheme(darkTheme = useDark) {
+                            AuthenticatedRoot(
+                                vm = vm,
+                                onSignOut = {
+                                    signOutUser(scope = scope)
+                                }
+                            )
+                        }
+                    }
+                }
             }
+        }
+    }
+}
+
+@Composable
+private fun StartupLoadingScaffold(statusText: String) {
+    Scaffold { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            CampusLogoMark(size = 56.dp)
+            Spacer(modifier = Modifier.height(16.dp))
+            Text(statusText, style = MaterialTheme.typography.titleMedium)
+            Spacer(modifier = Modifier.height(16.dp))
+            LoadingSkeletonList(count = 3)
         }
     }
 }
@@ -213,23 +249,23 @@ private fun AuthenticatedRoot(
 
         is UiState.Success -> {
             val account = accountState.data
-            if (account == null) {
+            if (account == null || !account.profileCompleted) {
                 val colleges = (collegesState as? UiState.Success)?.data.orEmpty()
                 OnboardingScreen(
                     colleges = colleges,
-                    onSubmit = { username, realName, collegeEmail, collegeEmailVerified, accountType, college, branch, department, semester, enrollment, designation, onDone ->
+                    onSubmit = { username, fullName, verifiedCollegeEmail, college, branch, department, semester, enrollment, facultyId, designation, croppedProfileFile, onDone ->
                         vm.completeOnboarding(
                             username = username,
-                            realName = realName,
-                            collegeEmail = collegeEmail,
-                            collegeEmailVerified = collegeEmailVerified,
-                            accountType = accountType,
+                            fullName = fullName,
+                            verifiedCollegeEmail = verifiedCollegeEmail,
                             college = college,
                             branch = branch,
                             department = department,
                             semester = semester,
                             enrollmentNumber = enrollment,
-                            facultyDesignation = designation,
+                            facultyId = facultyId,
+                            designation = designation,
+                            croppedProfileFile = croppedProfileFile,
                             onDone = onDone
                         )
                     },
@@ -278,6 +314,8 @@ private fun MainAppShell(
 ) {
     var currentTab by rememberSaveable { mutableStateOf(CampusTab.CHAT) }
     var showNotifications by remember { mutableStateOf(false) }
+    var showAiAssistant by remember { mutableStateOf(false) }
+    val context = LocalContext.current
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, vm, me.onlineVisibility) {
@@ -321,6 +359,9 @@ private fun MainAppShell(
     val activeGroupMessagesState by vm.activeGroupMessagesState.collectAsStateWithLifecycle()
     val devicesState by vm.devicesState.collectAsStateWithLifecycle()
     val darkThemeOverride by vm.darkThemeOverride.collectAsStateWithLifecycle()
+    val pendingUploads by vm.pendingUploads.collectAsStateWithLifecycle()
+    val attachmentDownloads by vm.attachmentDownloads.collectAsStateWithLifecycle()
+    val groupPhotoBusy by vm.groupPhotoBusy.collectAsStateWithLifecycle()
 
     val directory = (directoryState as? UiState.Success)?.data.orEmpty()
     val connections = (connectionsState as? UiState.Success)?.data.orEmpty()
@@ -365,7 +406,12 @@ private fun MainAppShell(
             )
 
         Scaffold(
-            snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+            snackbarHost = {
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier.imePadding()
+                )
+            },
             contentWindowInsets = WindowInsets.systemBars,
             bottomBar = {
                 if (!isWide && !hideMobileBottomBar) {
@@ -396,6 +442,7 @@ private fun MainAppShell(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
+                    .consumeWindowInsets(innerPadding)
             ) {
                 if (isWide) {
                     NavigationRail(
@@ -441,6 +488,7 @@ private fun MainAppShell(
                             unreadNotificationCount = unreadNotifCount,
                             onSelectConversation = vm::selectConversation,
                             onOpenNotifications = { showNotifications = true },
+                            onOpenAiAssistant = { showAiAssistant = true },
                             onSendConnectionRequest = vm::sendConnectionRequest,
                             onRespondConnectionRequest = vm::respondConnectionRequest,
                             onRemoveConnection = vm::removeConnection,
@@ -448,6 +496,18 @@ private fun MainAppShell(
                                 vm.startChatWith(peer)
                             },
                             onSendMessage = vm::sendChatMessage,
+                            pendingUploads = pendingUploads,
+                            attachmentDownloads = attachmentDownloads,
+                            onSendAttachment = { conv, uri, forcedType, caption, replyTo, onQueued ->
+                                vm.sendChatAttachment(context, conv, uri, forcedType, caption, replyTo, onQueued)
+                            },
+                            onRetryUpload = vm::retryAttachmentUpload,
+                            onDismissUpload = vm::dismissPendingUpload,
+                            onDownloadAttachment = { payload -> vm.downloadAttachment(context, payload) },
+                            onSaveAttachment = { payload -> vm.saveAttachmentToDownloads(context, payload) },
+                            onOpenAttachmentExternal = { payload -> vm.openAttachmentExternally(context, payload) },
+                            onShareAttachment = { payload -> vm.shareAttachment(context, payload) },
+                            onMediaError = vm::notifyMessage,
                             onMarkRead = vm::markConversationRead,
                             onSetTyping = vm::setTyping,
                             onToggleReaction = vm::toggleMessageReaction,
@@ -463,6 +523,7 @@ private fun MainAppShell(
                             statusesState = statusesState,
                             directory = directory,
                             connections = connections,
+                            userConnections = userConnections,
                             blockedUsers = blockedUsers,
                             ownerStatusViews = ownerStatusViews,
                             ownerStatusReactions = ownerStatusReactions,
@@ -470,7 +531,8 @@ private fun MainAppShell(
                             onPostStatus = vm::postStatus,
                             onDeleteStatus = vm::deleteStatus,
                             onRecordView = vm::recordStatusView,
-                            onToggleReaction = vm::toggleStatusReaction
+                            onToggleReaction = vm::toggleStatusReaction,
+                            onOpenAiAssistant = { showAiAssistant = true }
                         )
 
                         CampusTab.GROUPS -> GroupsTabScreen(
@@ -479,17 +541,45 @@ private fun MainAppShell(
                             activeGroupId = activeGroupId,
                             activeGroupMessagesState = activeGroupMessagesState,
                             directory = directory,
+                            groupPhotoBusy = groupPhotoBusy,
                             onSelectGroup = vm::selectGroup,
-                            onCreateGroup = { name, desc, cat, branchR, deptR, semR, subj, priv, joinPol ->
-                                vm.createGroup(name, desc, cat, branchR, deptR, semR, subj, priv, joinPol) { gid ->
+                            onCreateGroup = { name, desc, cat, branchR, deptR, semR, subj, priv, joinPol, allowMembersEdit, croppedFile ->
+                                vm.createGroup(
+                                    name = name,
+                                    description = desc,
+                                    category = cat,
+                                    branchRestriction = branchR,
+                                    departmentRestriction = deptR,
+                                    semesterRestriction = semR,
+                                    subject = subj,
+                                    privacy = priv,
+                                    joinPolicy = joinPol,
+                                    allowMembersEditInfo = allowMembersEdit,
+                                    croppedPhotoFile = croppedFile
+                                ) { gid ->
                                     vm.selectGroup(gid)
                                 }
                             },
+                            onUpdateGroupPhoto = vm::updateGroupPhoto,
+                            onRemoveGroupPhoto = vm::removeGroupPhoto,
+                            onUpdateGroupDetails = vm::updateGroupDetails,
                             onJoinPublicGroup = vm::joinPublicGroup,
                             onRequestJoinGroup = vm::requestJoinGroup,
                             onReviewRequest = vm::reviewGroupJoinRequest,
                             onUpdateMembership = vm::updateGroupMembership,
                             onSendGroupMessage = vm::sendGroupMessage,
+                            pendingUploads = pendingUploads,
+                            attachmentDownloads = attachmentDownloads,
+                            onSendGroupAttachment = { grp, uri, forcedType, caption, replyTo, onQueued ->
+                                vm.sendGroupAttachment(context, grp, uri, forcedType, caption, replyTo, onQueued)
+                            },
+                            onRetryUpload = vm::retryAttachmentUpload,
+                            onDismissUpload = vm::dismissPendingUpload,
+                            onDownloadAttachment = { payload -> vm.downloadAttachment(context, payload) },
+                            onSaveAttachment = { payload -> vm.saveAttachmentToDownloads(context, payload) },
+                            onOpenAttachmentExternal = { payload -> vm.openAttachmentExternally(context, payload) },
+                            onShareAttachment = { payload -> vm.shareAttachment(context, payload) },
+                            onMediaError = vm::notifyMessage,
                             onToggleGroupReaction = vm::toggleGroupReaction
                         )
 
@@ -522,6 +612,14 @@ private fun MainAppShell(
                 onMarkRead = vm::markNotificationRead,
                 onMarkAllRead = vm::markAllNotificationsRead,
                 onDismiss = { showNotifications = false }
+            )
+        }
+
+        if (showAiAssistant) {
+            CampusAiAssistantSheet(
+                me = me,
+                onDismiss = { showAiAssistant = false },
+                onCopiedMessage = vm::showMessage
             )
         }
     }

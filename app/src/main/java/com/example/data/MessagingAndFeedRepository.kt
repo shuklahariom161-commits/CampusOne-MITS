@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
+import java.io.File
 import java.util.Date
 import java.util.UUID
 
@@ -26,7 +27,7 @@ class MessagingAndFeedRepository(
 ) {
     private fun requireUserId(): String =
         auth.currentUser?.uid
-            ?: throw IllegalStateException("User must be signed in with Google.")
+            ?: throw IllegalStateException("User must be signed in to CampusOne.")
 
     private fun <T> Flow<T>.logFirestoreErrors(op: OperationType, path: String, expectedUid: String): Flow<T> =
         catch { error ->
@@ -185,7 +186,13 @@ class MessagingAndFeedRepository(
         attachmentName: String? = null,
         attachmentMime: String? = null,
         mediaBase64: String? = null,
-        replyTo: ChatMessage? = null
+        replyTo: ChatMessage? = null,
+        messageIdOverride: String? = null,
+        fileUrl: String? = null,
+        storagePath: String? = null,
+        fileSizeBytes: Long = 0L,
+        replyToMessageIdOverride: String? = null,
+        replyToPreviewOverride: String? = null
     ): Result<Unit> = try {
         val uid = requireUserId()
         require(conversation.id.isNotBlank() && conversation.participantUids.size == 2 && uid in conversation.participantUids) {
@@ -198,12 +205,17 @@ class MessagingAndFeedRepository(
             throw IllegalStateException("You blocked @$peerUsername. Unblock them in Privacy & Blocked Users to send messages.")
         }
         val trimmed = text.trim()
-        require(trimmed.isNotEmpty() || mediaBase64 != null || attachmentName != null) {
+        require(trimmed.isNotEmpty() || mediaBase64 != null || attachmentName != null || fileUrl != null || storagePath != null) {
             "Message cannot be empty."
         }
-        val msgId = "msg_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+        val msgId = messageIdOverride?.takeIf { it.isNotBlank() }
+            ?: "msg_${UUID.randomUUID().toString().replace("-", "").take(16)}"
         val msgRef = db.collection("conversations").document(conversation.id)
             .collection("messages").document(msgId)
+
+        val effectiveReplyId = replyTo?.id ?: replyToMessageIdOverride
+        val effectiveReplyPreview = replyTo?.let { "@${it.senderUsername}: ${it.text.ifBlank { it.messageType }.take(80)}" }
+            ?: replyToPreviewOverride
 
         val msgPayload = mapOf(
             "conversationId" to conversation.id,
@@ -213,10 +225,13 @@ class MessagingAndFeedRepository(
             "text" to trimmed.take(4000),
             "messageType" to messageType.name,
             "attachmentName" to attachmentName?.take(160),
-            "attachmentMime" to attachmentMime?.take(80),
+            "attachmentMime" to attachmentMime?.take(120),
             "mediaBase64" to mediaBase64,
-            "replyToMessageId" to replyTo?.id,
-            "replyToPreview" to replyTo?.let { "@${it.senderUsername}: ${it.text.ifBlank { it.messageType }.take(80)}" },
+            "fileUrl" to fileUrl?.take(2000),
+            "storagePath" to storagePath?.take(400),
+            "fileSizeBytes" to fileSizeBytes.coerceAtLeast(0L),
+            "replyToMessageId" to effectiveReplyId,
+            "replyToPreview" to effectiveReplyPreview?.take(200),
             "reactions" to emptyMap<String, String>(),
             "readBy" to listOf(uid),
             "deliveredTo" to listOf(uid),
@@ -426,9 +441,13 @@ class MessagingAndFeedRepository(
                     "mediaBase64" to null,
                     "attachmentName" to null,
                     "attachmentMime" to null,
+                    "fileUrl" to null,
+                    "storagePath" to null,
+                    "fileSizeBytes" to 0L,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
+            ChatFileManager.deleteRemoteStorageObjectBestEffort(message.storagePath)
         } else {
             ref.update(
                 mapOf(
@@ -565,6 +584,12 @@ class MessagingAndFeedRepository(
         mediaUrl: String? = null
     ): Result<Unit> = try {
         val uid = requireUserId()
+        require(!me.accountSuspended) { "Your account is currently suspended." }
+        if (audience == StatusAudience.CENTRAL || announcementKind == AnnouncementKind.OFFICIAL_ANNOUNCEMENT) {
+            require(StatusPrivacyPolicy.canPublishCentralStatus(me)) {
+                "Only verified Faculty accounts can publish Central Status updates."
+            }
+        }
         val cleanText = text.trim()
         val cleanUrl = mediaUrl?.trim()?.takeIf { it.isNotBlank() }
         require(cleanText.isNotEmpty() || !mediaBase64.isNullOrBlank() || cleanUrl != null) {
@@ -572,9 +597,11 @@ class MessagingAndFeedRepository(
         }
         val statusId = "st_${UUID.randomUUID().toString().replace("-", "").take(16)}"
         val expiresAt = Timestamp(Date(System.currentTimeMillis() + 24L * 60 * 60 * 1000))
-        val effectiveKind = if (announcementKind == AnnouncementKind.OFFICIAL_ANNOUNCEMENT && me.accountType != AccountType.FACULTY.name && me.role != "ADMIN") {
-            AnnouncementKind.PERSONAL
-        } else announcementKind
+        val effectiveKind = when {
+            announcementKind == AnnouncementKind.OFFICIAL_ANNOUNCEMENT -> AnnouncementKind.OFFICIAL_ANNOUNCEMENT
+            me.isFacultyAccount() -> AnnouncementKind.FACULTY_PERSONAL
+            else -> AnnouncementKind.PERSONAL
+        }
 
         val payload = mapOf(
             "authorUid" to uid,
@@ -602,7 +629,7 @@ class MessagingAndFeedRepository(
 
         db.collection("statuses").document(statusId).set(payload).await()
 
-        // Best-effort status notifications for accepted connections and eligible branch members
+        // Best-effort status notifications for accepted connections and eligible college/branch members
         try {
             val recipientUids = linkedSetOf<String>()
             val blockedSnap = db.collection("users").document(uid).collection("blocked_users").get().await()
@@ -622,7 +649,7 @@ class MessagingAndFeedRepository(
                     .await()
                 dirSnap.toObjects(DirectoryProfile::class.java).forEach { profile ->
                     if (profile.userId != uid &&
-                        profile.branch == me.branch &&
+                        (audience == StatusAudience.CENTRAL || profile.branch == me.branch) &&
                         (audience != StatusAudience.BRANCH || profile.accountType == AccountType.STUDENT.name)
                     ) {
                         recipientUids.add(profile.userId)
@@ -670,6 +697,7 @@ class MessagingAndFeedRepository(
         val viewDocId = "${status.id}_$uid"
         val viewRef = db.collection("status_views").document(viewDocId)
         val statusRef = db.collection("statuses").document(status.id)
+        val safeUsername = me.username.trim().ifBlank { "campus_user" }.take(40)
 
         db.runTransaction { tx ->
             val existingView = tx.get(viewRef)
@@ -677,15 +705,20 @@ class MessagingAndFeedRepository(
             if (!statusSnap.exists() || existingView.exists()) {
                 return@runTransaction
             }
+            val authorUid = statusSnap.getString("authorUid") ?: status.authorUid
+            if (uid == authorUid) return@runTransaction
+            val expMs = statusSnap.getTimestamp("expiresAt")?.toDate()?.time ?: Long.MAX_VALUE
+            if (expMs <= System.currentTimeMillis()) return@runTransaction
+
             val currentViewerCount = (statusSnap.get("viewerCount") as? Number)?.toLong() ?: 0L
             val viewPayload = mapOf(
                 "statusId" to status.id,
-                "authorUid" to status.authorUid,
+                "authorUid" to authorUid,
                 "viewerId" to uid,
-                "viewerUsername" to me.username,
+                "viewerUsername" to safeUsername,
                 "viewerAccountType" to me.accountType,
-                "viewerDepartment" to me.department,
-                "viewerBranch" to me.branch,
+                "viewerDepartment" to me.department.take(80),
+                "viewerBranch" to me.branch.take(80),
                 "viewedAt" to FieldValue.serverTimestamp()
             )
             tx.set(viewRef, viewPayload)
@@ -702,7 +735,11 @@ class MessagingAndFeedRepository(
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
-        handleFirestoreError(e, OperationType.WRITE, "status_views/${status.id}_${auth.currentUser?.uid}")
+        val isFirestoreEx = generateSequence(e as Throwable) { it.cause }
+            .any { it is FirebaseFirestoreException }
+        if (isFirestoreEx || (e !is IllegalArgumentException && e !is IllegalStateException)) {
+            handleFirestoreError(e, OperationType.WRITE, "status_views/${status.id}_${auth.currentUser?.uid}")
+        }
         Result.failure(e)
     }
 
@@ -716,6 +753,7 @@ class MessagingAndFeedRepository(
         val reactionDocId = "${status.id}_$uid"
         val reactRef = db.collection("status_reactions").document(reactionDocId)
         val statusRef = db.collection("statuses").document(status.id)
+        val safeUsername = me.username.trim().ifBlank { "campus_user" }.take(40)
 
         val outcome = db.runTransaction { tx ->
             val reactSnap = tx.get(reactRef)
@@ -723,12 +761,19 @@ class MessagingAndFeedRepository(
             if (!statusSnap.exists()) {
                 throw IllegalStateException("Status is no longer available.")
             }
+            val authorUid = statusSnap.getString("authorUid") ?: status.authorUid
+            if (uid == authorUid) {
+                throw IllegalArgumentException("Status owners cannot react to their own status.")
+            }
+            val expMs = statusSnap.getTimestamp("expiresAt")?.toDate()?.time ?: Long.MAX_VALUE
+            if (expMs <= System.currentTimeMillis()) {
+                throw IllegalStateException("This status has expired.")
+            }
 
-            var totalReactions = (statusSnap.get("reactionCount") as? Number)?.toLong() ?: 0L
-            var clapCount = (statusSnap.get("clapCount") as? Number)?.toLong() ?: 0L
-            var fireCount = (statusSnap.get("fireCount") as? Number)?.toLong() ?: 0L
-            var heartCount = (statusSnap.get("heartCount") as? Number)?.toLong() ?: 0L
-            var graduationCount = (statusSnap.get("graduationCount") as? Number)?.toLong() ?: 0L
+            var clapCount = ((statusSnap.get("clapCount") as? Number)?.toLong() ?: 0L).coerceAtLeast(0L)
+            var fireCount = ((statusSnap.get("fireCount") as? Number)?.toLong() ?: 0L).coerceAtLeast(0L)
+            var heartCount = ((statusSnap.get("heartCount") as? Number)?.toLong() ?: 0L).coerceAtLeast(0L)
+            var graduationCount = ((statusSnap.get("graduationCount") as? Number)?.toLong() ?: 0L).coerceAtLeast(0L)
 
             fun adjust(type: StatusReactionType, delta: Long) {
                 when (type) {
@@ -739,18 +784,18 @@ class MessagingAndFeedRepository(
                 }
             }
 
-            val oldType = if (reactSnap.exists()) {
+            val hadBefore = reactSnap.exists()
+            val oldType = if (hadBefore) {
                 StatusReactionType.fromRaw(reactSnap.getString("reactionType"))
             } else null
 
             val action = when {
-                oldType == reactionType -> {
+                hadBefore && oldType == reactionType -> {
                     tx.delete(reactRef)
-                    totalReactions = (totalReactions - 1L).coerceAtLeast(0L)
                     adjust(reactionType, -1L)
                     "REMOVED"
                 }
-                oldType != null -> {
+                hadBefore -> {
                     tx.update(
                         reactRef,
                         mapOf(
@@ -758,7 +803,7 @@ class MessagingAndFeedRepository(
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
                     )
-                    adjust(oldType, -1L)
+                    if (oldType != null) adjust(oldType, -1L)
                     adjust(reactionType, 1L)
                     "CHANGED"
                 }
@@ -767,20 +812,20 @@ class MessagingAndFeedRepository(
                         reactRef,
                         mapOf(
                             "statusId" to status.id,
-                            "authorUid" to status.authorUid,
+                            "authorUid" to authorUid,
                             "userId" to uid,
-                            "username" to me.username,
+                            "username" to safeUsername,
                             "reactionType" to reactionType.name,
                             "createdAt" to FieldValue.serverTimestamp(),
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
                     )
-                    totalReactions += 1L
                     adjust(reactionType, 1L)
                     "ADDED"
                 }
             }
 
+            val totalReactions = clapCount + fireCount + heartCount + graduationCount
             tx.update(
                 statusRef,
                 mapOf(
@@ -803,7 +848,7 @@ class MessagingAndFeedRepository(
                     title = "@${me.username} reacted to your status",
                     body = "${reactionType.emoji} ${reactionType.label} on your status update.",
                     actorUid = uid,
-                    actorUsername = me.username,
+                    actorUsername = safeUsername,
                     targetId = status.id
                 )
             } catch (_: Exception) {
@@ -815,7 +860,11 @@ class MessagingAndFeedRepository(
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
-        handleFirestoreError(e, OperationType.WRITE, "status_reactions/${status.id}_${auth.currentUser?.uid}")
+        val isFirestoreEx = generateSequence(e as Throwable) { it.cause }
+            .any { it is FirebaseFirestoreException }
+        if (isFirestoreEx || (e !is IllegalArgumentException && e !is IllegalStateException)) {
+            handleFirestoreError(e, OperationType.WRITE, "status_reactions/${status.id}_${auth.currentUser?.uid}")
+        }
         Result.failure(e)
     }
 
@@ -878,7 +927,10 @@ class MessagingAndFeedRepository(
         semesterRestriction: String,
         subject: String,
         privacy: GroupPrivacy,
-        joinPolicy: GroupJoinPolicy
+        joinPolicy: GroupJoinPolicy,
+        allowMembersEditInfo: Boolean = false,
+        croppedPhotoFile: File? = null,
+        onPhotoWarning: (String) -> Unit = {}
     ): Result<String> = try {
         val uid = requireUserId()
         require(name.trim().length >= 2) { "Group name must be at least 2 characters." }
@@ -901,17 +953,177 @@ class MessagingAndFeedRepository(
                 "pendingRequestUids" to emptyList<String>(),
                 "invitedUids" to emptyList<String>(),
                 "memberCount" to 1L,
+                "allowMembersEditInfo" to allowMembersEditInfo,
                 "lastMessageText" to "Group created by @${me.username}",
                 "lastMessageAt" to FieldValue.serverTimestamp(),
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
         ).await()
+
+        if (croppedPhotoFile != null && croppedPhotoFile.exists() && croppedPhotoFile.length() > 0L) {
+            try {
+                val suffix = UUID.randomUUID().toString().replace("-", "").take(6)
+                val storagePath = "group_avatars/$groupId/dp_${System.currentTimeMillis()}_$suffix.jpg"
+                val uploadRes = ChatFileManager.uploadGroupAvatarToStorage(
+                    stagedFile = croppedPhotoFile,
+                    storagePath = storagePath,
+                    uploaderUid = uid,
+                    groupId = groupId
+                )
+                uploadRes.fold(
+                    onSuccess = { downloadUrl ->
+                        db.collection("groups").document(groupId).update(
+                            mapOf(
+                                "photoUrl" to downloadUrl,
+                                "photoStoragePath" to storagePath,
+                                "photoBase64" to null,
+                                "photoUpdatedAt" to FieldValue.serverTimestamp(),
+                                "photoUpdatedByUid" to uid,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                    },
+                    onFailure = { err ->
+                        val fallbackBase64 = if (ChatFileManager.isStorageUnprovisionedError(err)) {
+                            ChatFileManager.encodeImageFileToBase64(croppedPhotoFile, maxBase64Chars = 220_000, maxSidePx = 512)
+                        } else null
+                        if (fallbackBase64 != null) {
+                            db.collection("groups").document(groupId).update(
+                                mapOf(
+                                    "photoUrl" to null,
+                                    "photoStoragePath" to null,
+                                    "photoBase64" to fallbackBase64,
+                                    "photoUpdatedAt" to FieldValue.serverTimestamp(),
+                                    "photoUpdatedByUid" to uid,
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                            ).await()
+                        } else {
+                            onPhotoWarning(err.message ?: "Group created, but photo upload failed. You can retry in Group Info.")
+                        }
+                    }
+                )
+            } finally {
+                runCatching { croppedPhotoFile.delete() }
+            }
+        }
         Result.success(groupId)
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
         handleFirestoreError(e, OperationType.CREATE, "groups")
+        Result.failure(e)
+    }
+
+    suspend fun updateGroupProfilePicture(
+        group: CampusGroup,
+        croppedPhotoFile: File
+    ): Result<Unit> = try {
+        val uid = requireUserId()
+        require(group.canEditGroupInfo(uid)) { "Only group admins can change the group profile picture." }
+        val suffix = UUID.randomUUID().toString().replace("-", "").take(6)
+        val storagePath = "group_avatars/${group.id}/dp_${System.currentTimeMillis()}_$suffix.jpg"
+        val uploadRes = ChatFileManager.uploadGroupAvatarToStorage(
+            stagedFile = croppedPhotoFile,
+            storagePath = storagePath,
+            uploaderUid = uid,
+            groupId = group.id
+        )
+        var resolvedUrl: String? = null
+        var resolvedStoragePath: String? = null
+        var resolvedBase64: String? = null
+
+        uploadRes.fold(
+            onSuccess = { url ->
+                resolvedUrl = url
+                resolvedStoragePath = storagePath
+            },
+            onFailure = { err ->
+                val fallbackBase64 = if (ChatFileManager.isStorageUnprovisionedError(err)) {
+                    ChatFileManager.encodeImageFileToBase64(croppedPhotoFile, maxBase64Chars = 220_000, maxSidePx = 512)
+                } else null
+                if (fallbackBase64 != null) {
+                    resolvedBase64 = fallbackBase64
+                } else {
+                    throw err
+                }
+            }
+        )
+
+        db.collection("groups").document(group.id).update(
+            mapOf(
+                "photoUrl" to resolvedUrl,
+                "photoStoragePath" to resolvedStoragePath,
+                "photoBase64" to resolvedBase64,
+                "photoUpdatedAt" to FieldValue.serverTimestamp(),
+                "photoUpdatedByUid" to uid,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        if (!group.photoStoragePath.isNullOrBlank() && group.photoStoragePath != resolvedStoragePath) {
+            ChatFileManager.deleteRemoteStorageObjectBestEffort(group.photoStoragePath)
+        }
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        val isFirestoreEx = generateSequence(e as Throwable) { it.cause }.any { it is FirebaseFirestoreException }
+        if (isFirestoreEx) {
+            handleFirestoreError(e, OperationType.UPDATE, "groups/${group.id}")
+        }
+        Result.failure(e)
+    } finally {
+        runCatching { croppedPhotoFile.delete() }
+    }
+
+    suspend fun removeGroupProfilePicture(group: CampusGroup): Result<Unit> = try {
+        val uid = requireUserId()
+        require(group.canEditGroupInfo(uid)) { "Only group admins can remove the group profile picture." }
+        db.collection("groups").document(group.id).update(
+            mapOf(
+                "photoUrl" to null,
+                "photoStoragePath" to null,
+                "photoBase64" to null,
+                "photoUpdatedAt" to null,
+                "photoUpdatedByUid" to null,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        ChatFileManager.deleteRemoteStorageObjectBestEffort(group.photoStoragePath)
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.UPDATE, "groups/${group.id}")
+        Result.failure(e)
+    }
+
+    suspend fun updateGroupDetails(
+        group: CampusGroup,
+        name: String,
+        description: String,
+        allowMembersEditInfo: Boolean? = null
+    ): Result<Unit> = try {
+        val uid = requireUserId()
+        require(group.canEditGroupInfo(uid)) { "Only group admins can edit group info." }
+        val cleanName = name.trim().take(80)
+        require(cleanName.length >= 2) { "Group name must be at least 2 characters." }
+        val updates = mutableMapOf<String, Any>(
+            "name" to cleanName,
+            "description" to description.trim().take(400),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        if (allowMembersEditInfo != null && allowMembersEditInfo != group.allowMembersEditInfo) {
+            require(group.isGroupAdmin(uid)) { "Only group admins can update member edit permissions." }
+            updates["allowMembersEditInfo"] = allowMembersEditInfo
+        }
+        db.collection("groups").document(group.id).update(updates).await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.UPDATE, "groups/${group.id}")
         Result.failure(e)
     }
 
@@ -1022,18 +1234,32 @@ class MessagingAndFeedRepository(
         text: String,
         messageType: MessageType = MessageType.TEXT,
         attachmentName: String? = null,
+        attachmentMime: String? = null,
         mediaBase64: String? = null,
-        replyTo: GroupMessage? = null
+        replyTo: GroupMessage? = null,
+        messageIdOverride: String? = null,
+        fileUrl: String? = null,
+        storagePath: String? = null,
+        fileSizeBytes: Long = 0L,
+        replyToMessageIdOverride: String? = null,
+        replyToPreviewOverride: String? = null
     ): Result<Unit> = try {
         val uid = requireUserId()
         val trimmed = text.trim()
-        require(trimmed.isNotEmpty() || mediaBase64 != null || attachmentName != null) { "Message cannot be empty." }
-        val msgId = "gmsg_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+        require(trimmed.isNotEmpty() || mediaBase64 != null || attachmentName != null || fileUrl != null || storagePath != null) {
+            "Message cannot be empty."
+        }
+        val msgId = messageIdOverride?.takeIf { it.isNotBlank() }
+            ?: "gmsg_${UUID.randomUUID().toString().replace("-", "").take(16)}"
         val previewText = when (messageType) {
             MessageType.IMAGE -> if (trimmed.isNotBlank()) "📷 $trimmed" else "📷 Photo"
             MessageType.DOCUMENT -> "📎 ${attachmentName ?: "Document"}"
             MessageType.TEXT -> trimmed
         }.take(400)
+
+        val effectiveReplyId = replyTo?.id ?: replyToMessageIdOverride
+        val effectiveReplyPreview = replyTo?.let { "@${it.senderUsername}: ${it.text.ifBlank { it.messageType }.take(80)}" }
+            ?: replyToPreviewOverride
 
         val msgPayload = mapOf(
             "groupId" to group.id,
@@ -1043,9 +1269,13 @@ class MessagingAndFeedRepository(
             "text" to trimmed.take(4000),
             "messageType" to messageType.name,
             "attachmentName" to attachmentName?.take(160),
+            "attachmentMime" to attachmentMime?.take(120),
             "mediaBase64" to mediaBase64,
-            "replyToMessageId" to replyTo?.id,
-            "replyToPreview" to replyTo?.let { "@${it.senderUsername}: ${it.text.ifBlank { it.messageType }.take(80)}" },
+            "fileUrl" to fileUrl?.take(2000),
+            "storagePath" to storagePath?.take(400),
+            "fileSizeBytes" to fileSizeBytes.coerceAtLeast(0L),
+            "replyToMessageId" to effectiveReplyId,
+            "replyToPreview" to effectiveReplyPreview?.take(200),
             "reactions" to emptyMap<String, String>(),
             "readBy" to listOf(uid),
             "createdAt" to FieldValue.serverTimestamp(),

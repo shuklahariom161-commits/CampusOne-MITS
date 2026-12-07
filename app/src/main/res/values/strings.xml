@@ -1,10 +1,25 @@
 <resources>
     <string name="app_name">CampusOne</string>
     <string name="tagline">One Campus. One Community.</string>
-    <string name="sign_in_with_google">Sign in with Google</string>
+    <string name="auth_subtitle">Private messaging built for your college.</string>
+    <string name="auth_security_note">Securely verify your college email to join CampusOne.</string>
+    <string name="otp_verify_title">Verify Your College Email</string>
+    <string name="otp_verify_subtitle">We have sent a 6-digit verification code to your email address.</string>
     <string name="nav_chat">Chat</string>
     <string name="nav_updates">Updates</string>
     <string name="nav_groups">Groups</string>
     <string name="nav_you">You</string>
     <string name="error_generic">Something went wrong. Please try again.</string>
+    <string name="campus_ai_title">CampusOne AI</string>
+    <string name="campus_ai_subtitle_student">Study help, note summaries &amp; campus drafts</string>
+    <string name="campus_ai_subtitle_faculty">Notice drafting, lecture outlines &amp; Q&amp;A</string>
+    <string name="campus_ai_clear">Clear conversation</string>
+    <string name="campus_ai_close">Close CampusOne AI</string>
+    <string name="campus_ai_welcome_heading">Ask CampusOne AI</string>
+    <string name="campus_ai_welcome_body">Ask questions about coursework, summarize photos of slides or notes, or draft campus messages.</string>
+    <string name="campus_ai_thinking">Thinking...</string>
+    <string name="campus_ai_image_ready">Photo attached for visual Q&amp;A</string>
+    <string name="campus_ai_attach_photo">Attach photo for visual Q&amp;A</string>
+    <string name="campus_ai_input_placeholder">Ask anything or attach notes...</string>
+    <string name="campus_ai_send">Send to Gemini</string>
 </resources>
